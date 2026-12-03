@@ -1,0 +1,307 @@
+# diy-sdwan: self-hosted site-to-site SD-WAN for UniFi consoles
+
+<div align="center">
+
+<a href="LICENSE"><img src="https://img.shields.io/github/license/hutchx86/diy-sdwan" alt="License"></a>
+<a href="../../actions/workflows/ci.yml"><img src="https://github.com/hutchx86/diy-sdwan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+
+**A single Go daemon that wires several UniFi consoles into one routed
+WireGuard overlay using only local console APIs, with no cloud account and
+no Site Magic.**
+
+</div>
+
+> [!WARNING]
+> This daemon writes real routing and firewall configuration to real UniFi
+> consoles. A mistake can take a site's network down. Test on a spare console
+> or a lab VLAN first, and keep the console's own backup before pointing this
+> at production hardware.
+
+> [!NOTE]
+> Not affiliated with Ubiquiti Inc. No Ubiquiti firmware or binaries are
+> distributed here. Built with AI assistance under human review. See
+> [Legal](#legal).
+
+## Quick start
+
+```
+go build ./...
+./sdwand add-site --id branch-a --name "Branch A" --console 10.0.1.1 --role spoke ...
+./sdwand set-endpoint <hub-id> vpn.example.com:51820
+./sdwand serve
+```
+
+Then open the web UI and import the generated WireGuard client config into each
+spoke console once. See [Install / Usage](#install--usage).
+
+## At a glance
+
+|  |  |
+| --- | --- |
+| **What** | Orchestrates hub-and-spoke WireGuard tunnels between UniFi consoles and pushes the routes and firewall policies that make site-to-site traffic flow |
+| **Hardware** | A Linux host as the hub; UniFi consoles (UCG/UDM/UXG generation) as spokes |
+| **Protocol / interface** | UniFi Network Integration API v1 + legacy REST (`/proxy/network/api/s/{site}/rest/...`); WireGuard for the data plane |
+| **Language** | Go |
+| **Status** | Proof of concept, live-verified against a UCG; hub-and-spoke only |
+| **License** | AGPL-3.0-or-later |
+
+## How it works
+
+One host runs `sdwand` and acts as the WireGuard **hub**. Every UniFi console is
+a **spoke** that dials into it. The daemon keeps a flat-file inventory of sites,
+and on every sync computes what each spoke must be told:
+
+![Hub-and-spoke topology](docs/images/topology.svg)
+
+- the **WireGuard client config** is generated once and imported into the
+  console by hand, because no API exists to create a client tunnel;
+- **static routes** to every other site's LAN are pushed over the console's
+  legacy `routing` REST resource;
+- **zone-based firewall policies** allowing overlay traffic are pushed over the
+  documented v1 `firewall/*` API.
+
+The hub's own `wg0` is generated and applied locally. An endpoint watchdog
+notices when the hub's public IP drifts from the advertised endpoint.
+
+| Component | Language | Role |
+| --- | --- | --- |
+| `sdwand` | Go | CLI + web UI; inventory, config generation, route/firewall sync, hub WireGuard management |
+| WireGuard (`wg0`) | none | Overlay data plane on the hub |
+| UniFi console | none | Spoke endpoint; receives pushed routes and policies |
+
+## Supported hardware
+
+| Model | SoC / variant | Status | Notes |
+| --- | --- | --- | --- |
+| UniFi Cloud Gateway (UCG) | ARM64 | Verified | Live route and firewall sync against real units |
+| UDM / UXG generation | ARM64 | Expected | Same Integration and legacy REST APIs; not individually verified |
+
+The hub itself can be any Linux box that can run `wg-quick` (root) and reach
+each console's API.
+
+## Features
+
+- **Inventory**: flat JSON file of sites, LAN subnets, roles, WireGuard
+  identity, and per-console credentials.
+- **Route sync**: computes each spoke's desired static routes and reconciles
+  them idempotently; only ever touches routes it tagged itself.
+- **Firewall sync**: ensures the tunnel-to-LAN allow policy each zone pair
+  needs; the stock zone matrix already allows the other direction.
+- **Per-pair reachability policy**: restrict which sites may reach which
+  subnets, enforced by withholding routes.
+- **Manual route disable**: pause the routes to one peer from a site's
+  settings without deleting them, raising an alarm on the overview.
+- **Subnet-conflict detection**: pauses a site's managed routes and policies
+  rather than pushing ambiguous ranges.
+- **Web UI**: server-rendered dashboard, topology star view, per-site detail,
+  live tunnel stats and throughput.
+- **Auth**: OIDC (Authentik) with an optional subject/email allowlist, or
+  local password; optional trusted-proxy restriction; signed session cookies
+  and per-session CSRF tokens.
+- **Backup / restore**: versioned inventory bundles with redact/merge/export
+  and import, via CLI and web UI.
+- **Packaging**: systemd unit and a distroless Docker image.
+
+## Requirements
+
+- Go 1.26+ to build (`go.mod`).
+- A Linux hub host with `wireguard-tools` and root (or `CAP_NET_ADMIN` plus
+  `wg-quick`'s needs) if you want the daemon to manage `wg0` itself.
+- Each console: reachable address and a local **Integration API key**
+  (console UI, Settings, Control Plane, Integrations).
+
+## Repository layout
+
+```
+cmd/sdwand/          daemon and CLI entry point
+internal/            inventory, sync, firewall, web UI, auth, metrics
+packaging/           systemd unit and distroless Docker image
+docs/images/         README diagram
+.github/workflows/   CI (gofmt, go vet, go test -race)
+```
+
+## Install / Usage
+
+The exact CLI surface is in `sdwand -h`; the flow is:
+
+### 1. Build
+
+```
+go build ./...
+```
+
+### 2. Create the inventory
+
+```
+./sdwand add-site --id hub --name Hub --role hub ...
+./sdwand add-site --id branch-a --name "Branch A" \
+  --console 10.0.1.1 --api-key <key> --lan 10.0.1.0/24 --role spoke
+./sdwand set-endpoint hub vpn.example.com:51820
+```
+
+### 3. Bring up the hub and import spokes
+
+```
+./sdwand hub-apply            # writes and applies wg0.conf
+./sdwand serve                # web UI, periodic sync
+```
+
+Download each spoke's `.conf` from the web UI, import it once into that
+console (Network, VPN, WireGuard client), then let the daemon sync.
+
+## Configuration
+
+The daemon is flag-driven (`sdwand serve -h`): inventory path, listen address,
+auth mode, trusted proxy, WireGuard interface, and the toggles for endpoint
+checking and hub management. The optional orchestrator reporter can be set on
+the Settings page or through the service environment.
+
+OIDC accepts any account the issuer authenticates for the client ID unless
+`-oidc-allowed-subjects` or `-oidc-allowed-emails` is set (comma-separated).
+Restrict the IdP application to the intended user or group as well.
+
+### Orchestrator reporting (optional)
+
+`sdwand serve` can post a `diy.info/v1` monitoring report to a diy-orchestrator
+push receiver. Configure it on the Settings page (Orchestrator reporter), or
+set `DIY_ORCHESTRATOR_ENDPOINT` and `DIY_ORCHESTRATOR_KEY` in the service
+environment. The environment wins and makes the Settings form read-only, which
+keeps automated provisioning authoritative. The optional
+`DIY_ORCHESTRATOR_INTERVAL` is the report period in seconds (default 30), and
+`DIY_ORCHESTRATOR_CA` adds a private CA bundle.
+
+The Settings form stores the endpoint, interval, CA and key in `reporter.json`
+next to the inventory, mode `0600`, and restarts the reporter without a daemon
+restart. The key is never shown again, never written to the inventory or a
+backup bundle, and never placed in a log or URL.
+
+### Orchestrator control (optional)
+
+`sdwand serve` polls `GET /api/v1/commands` every 5 seconds when
+`DIY_ORCHESTRATOR_CONTROL_KEY` is set. The key is separate from the report key
+and needs the `control:execute` scope. The loop reuses the report endpoint's
+host and path prefix plus `DIY_ORCHESTRATOR_CA`, and stays off with one log
+line when the control key is unset. The report endpoint must already be
+configured; a control key with no endpoint fails startup.
+
+Supported actions: `site.create`, `site.update`, `site.sync`, `site.config`,
+`site.delete`, `routes.set_enabled`, `settings.set_topology`, `endpoint.set`,
+`cert.pin`, and `hub.apply` when `-manage-hub-wg` is enabled. The reporter
+advertises exactly this list, so the orchestrator hides anything not
+implemented. FRITZ!Box creation stays in the sdwand UI because the
+orchestrator action does not carry the site id and LAN subnets.
+
+The control key is environment-only. Put it in the unit's `EnvironmentFile`
+(mode `0600`) next to the report key and restart. The loop executes each
+command ID once, posts its result, and ignores redeliveries.
+
+## Verification
+
+- Static: `go build ./... && go test ./...` (CI runs `gofmt`, `go vet`,
+  `go test -race`).
+- Live: point a spare console at the daemon and confirm routes and firewall
+  policies appear, then remove the site and confirm they are cleaned up.
+
+## Roadmap / known limitations
+
+- **Known:** only **hub-and-spoke** topology is implemented; full mesh is
+  modeled but cannot generate WireGuard configs yet.
+- **Known:** a spoke's WireGuard *client* tunnel cannot be created or changed
+  over any API, so its `.conf` import is always a manual, one-time step.
+- **Known:** live tunnel counters are read from the hub only, because no API
+  exposes a spoke console's own WireGuard client state.
+- **Planned:** full-mesh support, a web form for `set-endpoint`, and a
+  "sync all" button.
+
+## Troubleshooting
+
+<details>
+<summary><b>Troubleshooting / FAQ</b></summary>
+
+**A console sync fails with a TLS error.** Stock consoles use a self-signed
+certificate. Pin it (web UI button or `sdwand pin-site`), point the site at a
+public certificate URL, or explicitly pass `-insecure-console-tls` on a path
+you already trust.
+
+**A route exists but traffic doesn't flow.** The console's zone-based firewall
+is still blocking the cross-zone traffic. Run `sdwand sync-firewall <site-id>`
+and confirm the daemon's allow policies exist.
+
+**The hub endpoint drifted.** Spokes were imported with the old endpoint and
+there is no API to update an imported `.conf`. Re-import each spoke's config, or
+advertise a DDNS hostname so this stops happening.
+
+**A health or metrics probe returns 401.** Both endpoints require a valid
+session like every other route. Give the probe an authenticated path through
+the reverse proxy, or run it from a host that holds a session.
+
+</details>
+
+## Credits
+
+Thanks to the authors of `terraform-provider-unifi` / `go-unifi`, whose SDK
+documented the legacy `routing` resource shape used here. Direct dependencies
+and their licenses are listed in [CREDITS.md](CREDITS.md).
+
+<details>
+<summary><b>Legal</b></summary>
+
+- **Not affiliated with, or endorsed by, Ubiquiti Inc.** "UniFi" and "Site
+  Magic" are trademarks of Ubiquiti Inc.
+- **No Ubiquiti firmware or binaries are distributed here.** Everything is
+  driven through the APIs a console exposes to its owner.
+- Interoperability work was performed against hardware the author owns.
+
+</details>
+
+<details>
+<summary><b>Disclaimer</b></summary>
+
+**This is a proof-of-concept project, not a production-ready system.** Large
+parts were produced with LLMs under human supervision and testing: review and
+verify everything yourself. **This software is provided "as is", without
+warranty of any kind.** It performs invasive operations (pushing routes and
+firewall policies, and optionally rewriting the hub's WireGuard interface), so
+you can **take a site's network down and lose connectivity**; recovery may
+require physical access and is never guaranteed. By using it you accept full
+responsibility. **The authors and contributors are not liable for any loss or
+damage arising from its use.**
+
+</details>
+
+## Security
+
+Only `/auth/login` and `/auth/callback` sit outside the auth middleware.
+`/healthz`, `/metrics` and every UI or API route require a valid signed
+session, so there is no unauthenticated API surface. Logout is an
+authenticated POST with the CSRF token.
+
+State-changing requests must carry the session's CSRF token, which is signed
+into the session and included in every form. Session cookies are `HttpOnly`,
+`Secure` and `SameSite=Lax`. OIDC validates issuer, audience, signature,
+state and nonce. Password logins use bcrypt and do not reveal which field was
+wrong.
+
+OIDC accepts any account the issuer authenticates for the client ID unless an
+allowlist is configured. Set `-oidc-allowed-subjects` or
+`-oidc-allowed-emails`, and restrict the IdP application to the intended user
+or group.
+
+Password mode has no built-in login rate limiting or lockout. Put a rate limit
+at the reverse proxy or WAF, use a strong password, and keep the credentials
+file mode `0600`. Terminate TLS in front of the web UI: the session cookie is
+`Secure`, so it will not work over plain HTTP.
+
+The inventory, `passwd.json` and `reporter.json` must be mode `0600`. The
+daemon refuses group- or world-readable inventories and password files, and
+disables the reporter when its file is too permissive. Rotating `SESSION_KEY`
+invalidates every session.
+
+Report vulnerabilities privately via GitHub Security Advisories. The inventory
+file contains console API keys and WireGuard private keys in plaintext and is
+written `0600`; treat it as a secret and never commit it.
+
+## License
+
+AGPL-3.0-or-later. See [LICENSE](LICENSE). The running source is at
+https://github.com/hutchx86/diy-sdwan.

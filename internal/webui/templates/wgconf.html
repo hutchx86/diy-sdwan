@@ -1,0 +1,136 @@
+{{define "content"}}
+<h1>{{.SiteName}} <span class="muted">- {{.SiteID}}</span></h1>
+
+{{if .Status.Known}}
+{{if .Status.Paused}}
+<div class="banner warn"><strong>Paused: conflict.</strong> This site's managed routes and firewall policies have been disabled (not deleted) - {{.Status.Err}}. Resolve the conflict, then sync again to resume.</div>
+{{else if not .Status.OK}}
+<div class="banner fail">Last sync failed: {{.Status.Err}}</div>
+{{end}}
+{{end}}
+
+{{if .CertError}}<div class="banner fail">Pinning certificate: {{.CertError}}</div>{{end}}
+
+<div class="card detail-card">
+  <div class="detail-row">
+    <div>{{if eq .Kind "fritzbox"}}<span class="detail-label">FRITZ!Box LAN address</span><br>{{.FritzboxLANAddress}}{{else}}<span class="detail-label">Console address</span><br>{{.ConsoleAddr}}{{end}}</div>
+    <div class="actions">
+      {{if eq .Kind "unifi"}}
+      <form class="inline" method="post" action="/sites/{{.SiteID}}/sync"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <input type="hidden" name="return" value="/sites/{{.SiteID}}/wgconf">
+        <button type="submit">sync now</button>
+      </form>
+      {{end}}
+      <a class="btn" href="/sites/{{.SiteID}}/wgconf/download" download="{{.SiteID}}.conf">&darr; download {{.SiteID}}.conf</a>
+      {{if eq .Role "spoke"}}
+      <a class="btn danger" href="/sites/{{.SiteID}}/delete">delete</a>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="detail-section">
+    <span class="detail-label">This site's own subnet(s)</span>
+    <p>{{if .LANSubnets}}{{range .LANSubnets}}<code>{{.}}</code> {{end}}{{else}}<span class="muted">none configured</span>{{end}}
+    <a class="link" href="/sites/{{.SiteID}}/edit">edit</a></p>
+  </div>
+
+  {{if eq .Kind "fritzbox"}}
+  <div class="detail-section">
+    <span class="detail-label">First-time setup on this FRITZ!Box</span>
+    <ol class="muted setup-steps">
+      <li>Download the config and import it in the FRITZ!Box UI (Internet &rarr; Permit Access &rarr; VPN &rarr; WireGuard &rarr; "Import configuration"). AVM has no API, so this import is the one manual step and is never re-synced.</li>
+      <li>The hub routes this box's LAN to it automatically, and every other site gets a managed route to those subnets. The box's own reachable subnets are frozen at import time - re-import after adding sites or changing their subnets.</li>
+    </ol>
+  </div>
+  {{end}}
+
+  {{if and (eq .Kind "unifi") (eq .Role "spoke")}}
+  <div class="detail-section">
+    <span class="detail-label">Console certificate</span>
+    {{if .PinnedCert}}
+    <p>Pinned (SHA-256): <code>{{.PinnedCert}}</code></p>
+    {{else if .CertURL}}
+    <p>Trusted via URL (fetched every sync): <code>{{.CertURL}}</code></p>
+    {{else}}
+    <p class="muted">Not pinned - HTTPS to this console is verified against the system trust store, which a stock self-signed console fails.</p>
+    {{end}}
+    <form class="inline" method="post" action="/sites/{{.SiteID}}/pin-cert"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+      <button type="submit">{{if .PinnedCert}}re-pin certificate{{else}}pin certificate{{end}}</button>
+    </form>
+    <p class="muted">Fetches the console's current certificate and stores its SHA-256. Trust-on-first-use - verify it out-of-band if it matters. For a self-signed certificate that rotates, set a public-certificate URL on the <a class="link" href="/sites/{{.SiteID}}/edit">edit page</a> instead - it's re-fetched on every sync.</p>
+  </div>
+
+  <div class="detail-section">
+    <span class="detail-label">First-time setup on this console</span>
+    <ol class="muted setup-steps">
+      <li>Import the WireGuard config below (Network app: VPN &rarr; WireGuard client).</li>
+      <li>Add one Zone-Based Firewall rule so the sdwand can reach this console's API over the tunnel (stock consoles deny this by default): source zone <strong>External</strong> scoped to <code>{{.OverlayCIDR}}</code> &rarr; destination zone <strong>Gateway</strong> &rarr; <strong>Allow</strong>. This one is deliberately manual; it cannot be pushed over an API path that the rule itself is needed to open.</li>
+    </ol>
+  </div>
+  {{end}}
+
+  <div class="detail-section">
+    <span class="detail-label">Reachable through this tunnel</span>
+    {{if .ReachableErr}}
+    <p class="muted">Not available yet: {{.ReachableErr}}</p>
+    {{else if .PeerRoutes}}
+    <table class="routes-table">
+      <thead><tr><th>Destination</th><th>Subnet</th><th>Route</th></tr></thead>
+      <tbody>
+      {{range .PeerRoutes}}
+      {{$peer := .}}
+      <tr class="peer-group">
+        <td><strong>{{.SiteName}}</strong></td>
+        <td class="muted">{{len .Subnets}} subnet{{if ne (len .Subnets) 1}}s{{end}}</td>
+        <td>
+          {{if and (eq $.Kind "unifi") (eq $.Role "spoke")}}
+          <form class="inline" method="post" action="/sites/{{$.SiteID}}/routes/{{.SiteID}}/toggle"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            <button type="submit" class="{{if .Disabled}}ok{{else}}danger{{end}}" title="Click to {{if .Disabled}}enable{{else}}disable{{end}} routes to {{.SiteName}}">{{if .Disabled}}Enable{{else}}Disable{{end}}</button>
+          </form>
+          {{else}}
+          <span class="pill {{if .Disabled}}warn{{else}}ok{{end}}">{{if .Disabled}}disabled{{else}}enabled{{end}}</span>
+          {{end}}
+        </td>
+      </tr>
+      {{range .Subnets}}
+      <tr><td></td><td><code>{{.}}</code></td><td>{{if $peer.Disabled}}<span class="pill warn">disabled</span>{{else}}<span class="pill ok">enabled</span>{{end}}</td></tr>
+      {{end}}
+      {{end}}
+      </tbody>
+    </table>
+    <p class="hint">Click a destination's Disable/Enable button to turn all routes to that spoke on or off. A disabled route stays on the console but is pushed inactive, and raises an alarm on the overview.</p>
+    {{else}}
+    <p class="muted">No other sites configured yet - nothing to reach.</p>
+    {{end}}
+  </div>
+
+  {{if or .Live .LiveErr}}
+  <div class="detail-section">
+    <span class="detail-label">Live tunnel status (from the hub)</span>
+    {{if .LiveErr}}
+    <p class="muted">Not available: {{.LiveErr}}</p>
+    {{else if .Live}}
+    <dl class="site-card" style="box-shadow:none;border:none;padding:0.5rem 0;">
+      <dt>Last handshake</dt><dd>{{.Live.LastHandshake}}</dd>
+      {{if .Live.RateRx}}
+      <dt>Current throughput</dt><dd>&darr; {{.Live.RateRx}} &nbsp;&uarr; {{.Live.RateTx}} <span class="muted">(over {{.Live.RateWindow}})</span></dd>
+      {{end}}
+      {{if .Live.Connected}}
+      <dt>Received</dt><dd>{{.Live.RxHuman}}</dd>
+      <dt>Sent</dt><dd>{{.Live.TxHuman}}</dd>
+      <dt>Keepalive</dt><dd>{{.Live.Keepalive}}</dd>
+      {{end}}
+    </dl>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+
+<h2>WireGuard config</h2>
+{{if .Error}}
+<div class="banner fail">{{.Error}}</div>
+{{else}}
+<p class="muted">{{if eq .Kind "fritzbox"}}Import this into {{.SiteID}}'s FRITZ!Box UI (Internet &gt; Permit Access &gt; VPN &gt; WireGuard &gt; "Import configuration") - AVM has no API, so this is a one-time manual step.{{else}}Paste this into {{.SiteID}}'s Network app UI (VPN &gt; WireGuard client, or the equivalent import flow) - the one manual, one-time step nothing else can automate.{{end}}</p>
+<textarea readonly onclick="this.select()">{{.Config}}</textarea>
+{{end}}
+{{end}}

@@ -1,0 +1,4 @@
+.git/
+sites.json
+*.json
+packaging/

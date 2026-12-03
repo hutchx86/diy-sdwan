@@ -1,0 +1,95 @@
+{{define "content"}}
+<h1>Add site</h1>
+<div class="panel">
+{{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
+<form method="post" action="/sites/new"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+  <div class="field">
+    <label for="kind">Type</label>
+    <select id="kind" name="kind" onchange="syncKindFields()">
+      <option value="unifi" {{if ne .Kind "fritzbox"}}selected{{end}}>UniFi console</option>
+      <option value="fritzbox" {{if eq .Kind "fritzbox"}}selected{{end}}>AVM FRITZ!Box</option>
+    </select>
+    <p class="hint"><strong>UniFi console</strong>: a real UniFi gateway/console managed through its local Integration API. <strong>AVM FRITZ!Box</strong>: a FRITZ!Box joining the overlay as a WireGuard client of the hub - no console API, so its config is a one-time manual import into the AVM UI, and it is not synced over the network.</p>
+  </div>
+  <div class="field">
+    <label for="id">ID</label>
+    <input id="id" name="id" placeholder="office-nyc" required>
+    <p class="hint">A short internal name you make up for this site - used in URLs, CLI commands, and the route names the sdwand creates on the console. Never sent to UniFi or shown anywhere on the console itself. Lowercase, no spaces, must be unique.</p>
+  </div>
+  <div class="field">
+    <label for="name">Name</label>
+    <input id="name" name="name" placeholder="NYC Office" required>
+    <p class="hint">A friendly label shown on the dashboard. Purely cosmetic - spaces and capitals are fine.</p>
+  </div>
+
+  <div id="unifiFields">
+    <div class="field">
+      <label for="consoleAddr">Console address</label>
+      <input id="consoleAddr" name="consoleAddr" placeholder="192.0.2.1">
+      <p class="hint">The UniFi console's own reachable address - the same host or host:port you'd type into a browser to open <em>that console's</em> admin UI. Usually its LAN IP. This is one single address, not the site's whole network.</p>
+    </div>
+    <div class="field">
+      <label for="apiKey">Local Integration API key</label>
+      <input id="apiKey" name="apiKey" type="password">
+      <p class="hint">Generated on <em>that console</em>, not here: log into its admin UI &rarr; Settings &rarr; Control Plane &rarr; Integrations &rarr; create an API key. Local and revocable - this never touches your Ubiquiti/UI.com cloud account.</p>
+    </div>
+    <div class="field">
+      <label for="consoleCertURL">Public certificate URL <span class="muted">(optional)</span></label>
+      <input id="consoleCertURL" name="consoleCertURL" value="{{.ConsoleCertURL}}" placeholder="https://example.com/console.pem">
+      <p class="hint">Only needed when this console uses a self-signed (or otherwise untrusted) certificate. A normal, publicly-trusted certificate verifies automatically against the system trust store - leave this blank for that. If set, the sdwand downloads the PEM certificate from this URL on every sync and trusts it for this console's HTTPS connection, so a certificate that rotates keeps working without re-pinning.</p>
+    </div>
+  </div>
+
+  <div id="fritzboxFields" style="display:none">
+    <div class="field">
+      <label for="lanAddress">FRITZ!Box LAN address <span class="muted">(optional)</span></label>
+      <input id="lanAddress" name="lanAddress" value="{{.LANAddress}}" placeholder="192.168.178.1">
+      <p class="hint">The FRITZ!Box's own LAN IP. AVM's WireGuard uses this exact address as the tunnel interface address, so the hub routes the box's LAN to this peer. Leave blank to derive the first usable host of its LAN subnet below.</p>
+    </div>
+  </div>
+
+  <div class="field">
+    <label>LAN subnets</label>
+    <div id="subnets">
+      <div class="subnet-row"><input name="lanCIDR" placeholder="10.0.1.0/24" required oninput="syncIngressSubnets()"></div>
+    </div>
+    <button type="button" class="btn" onclick="addSubnetRow()">+ add another subnet</button>
+    <p class="hint">Every local network range at this site that other sites should be able to reach through the tunnel. Most sites just have one (the LAN this console hands addresses out on), but add more here if this site has additional VLANs/subnets that should be reachable too. Each in CIDR form (address/prefix), not a single IP.</p>
+  </div>
+  <div class="field" id="roleField">
+    <label for="role">Role</label>
+    <select id="role" name="role">
+      <option value="spoke">spoke</option>
+      <option value="hub">hub</option>
+    </select>
+    <p class="hint"><strong>spoke</strong>: a UniFi console site - this is what you want for every real site. <strong>hub</strong>: the sdwand's own box, the one thing every spoke tunnels into - there should only ever be one hub, and it isn't a UniFi console at all, so the console address/API key fields above are unused for it (any placeholder value is fine).</p>
+  </div>
+  {{template "exposure" .Exposure}}
+  <button type="submit" class="primary">add site</button>
+</form>
+</div>
+<script>
+function addSubnetRow() {
+  const row = document.createElement('div');
+  row.className = 'subnet-row';
+  row.innerHTML = '<input name="lanCIDR" placeholder="10.0.2.0/24" required oninput="syncIngressSubnets()"> ' +
+    '<button type="button" class="btn" onclick="this.parentElement.remove(); syncIngressSubnets()">remove</button>';
+  document.getElementById('subnets').appendChild(row);
+}
+function syncKindFields() {
+  const fritz = document.getElementById('kind').value === 'fritzbox';
+  document.getElementById('unifiFields').style.display = fritz ? 'none' : '';
+  document.getElementById('fritzboxFields').style.display = fritz ? '' : 'none';
+  document.getElementById('roleField').style.display = fritz ? 'none' : '';
+  // A hidden-but-required control blocks submit in most browsers, so the
+  // console fields lose their required-ness when the FRITZ!Box type is
+  // selected and regain it otherwise.
+  for (const id of ['consoleAddr', 'apiKey']) {
+    const el = document.getElementById(id);
+    if (fritz) { el.removeAttribute('required'); } else { el.setAttribute('required', ''); }
+  }
+  syncIngressSubnets();
+}
+document.addEventListener('DOMContentLoaded', syncKindFields);
+</script>
+{{end}}

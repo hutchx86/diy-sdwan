@@ -1,0 +1,24 @@
+{{define "content"}}
+<h1>Delete {{.SiteName}} <span class="muted">- {{.SiteID}}</span></h1>
+
+<div class="banner warn">
+  <strong>This can't be undone.</strong> Deleting <strong>{{.SiteName}}</strong> removes it from the inventory,
+  best-effort deletes its sdwand-managed routes and firewall policies from its own console, then re-syncs
+  every other spoke (whose desired routes/policies include this site's subnets).
+</div>
+
+<div class="panel">
+  {{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
+  <form method="post" action="/sites/{{.SiteID}}/delete"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    <div class="field">
+      <label for="confirm">Type <code>Delete</code> to confirm</label>
+      <input type="text" id="confirm" name="confirm" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus>
+      <p class="hint">Must match exactly, including the capital D.</p>
+    </div>
+    <div class="actions">
+      <button type="submit" class="danger">delete {{.SiteName}}</button>
+      <a class="btn" href="/sites">cancel</a>
+    </div>
+  </form>
+</div>
+{{end}}

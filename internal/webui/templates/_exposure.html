@@ -1,0 +1,109 @@
+{{define "exposure"}}
+<fieldset class="exposure">
+  <legend>Site reachability</legend>
+  <input type="hidden" name="exposure" value="1">
+  <p class="hint">Which other sites this site can reach, and which can reach it. Fully open by default. Exposure is symmetric and enforced by withholding routes - if two sites aren't exposed to each other, no route is pushed either way.</p>
+
+  <div class="field">
+    <label class="exposure-inline"><input type="checkbox" id="allSites" name="allSites" value="on" {{if .AllSites}}checked{{end}} onchange="toggleExposure()"> Fully open - reach every site, reachable by every site</label>
+  </div>
+
+  <div id="exposure-detail" {{if .AllSites}}style="display:none"{{end}}>
+    <div class="field">
+      <label>Peers</label>
+      <div class="checklist">
+        {{range .Peers}}
+        <label class="check"><input type="checkbox" class="site-pick" name="site" value="{{.ID}}" {{if index $.Sites .ID}}checked{{end}} onchange="toggleExposure()"> {{.Name}} <span class="muted">({{.ID}})</span></label>
+        {{else}}
+        <p class="muted">No other sites yet.</p>
+        {{end}}
+      </div>
+      <p class="hint">Selected sites: this site can reach them, and they can reach this site.</p>
+    </div>
+
+    <div class="field">
+      <label class="exposure-inline"><input type="checkbox" name="egressAllSubnets" value="on" {{if .EgressAllSubnets}}checked{{end}} onchange="onAllSubnetsToggle('egress', this)"> Expose all subnets of the selected sites</label>
+      <div id="egress-subnets" class="subnet-checklist" {{if or .EgressAllSubnets (not .HasSelectedSites)}}style="display:none"{{end}}>
+        {{range .Peers}}
+        {{if .Subnets}}
+        <div class="subnet-group" data-site="{{.ID}}" {{if or $.EgressAllSubnets (not (index $.Sites .ID))}}style="display:none"{{end}}>
+          <span class="muted">{{.Name}}</span>
+          {{range .Subnets}}
+          <label class="check"><input type="checkbox" name="egressSubnet" value="{{.}}" {{if index $.EgressSubnets .}}checked{{end}}> <code>{{.}}</code></label>
+          {{end}}
+        </div>
+        {{end}}
+        {{end}}
+      </div>
+      <p class="hint">When unchecked, this site can reach only the subnets you tick on each peer.</p>
+    </div>
+
+    <div class="field">
+      <label class="exposure-inline"><input type="checkbox" name="ingressAllSubnets" value="on" {{if .IngressAllSubnets}}checked{{end}} onchange="onAllSubnetsToggle('ingress', this)"> Expose all of this site's subnets to them</label>
+      <div id="ingress-subnets" class="subnet-checklist" {{if or .IngressAllSubnets (not .HasSelectedSites)}}style="display:none"{{end}}>
+        <div id="ingress-self-subnets">
+          {{range .SelfSubnets}}
+          <label class="check"><input type="checkbox" name="ingressSubnet" value="{{.}}" {{if index $.IngressSubnets .}}checked{{end}}> <code>{{.}}</code></label>
+          {{end}}
+        </div>
+      </div>
+      <p class="hint">When unchecked, the selected sites can reach only the subnets of this site that you tick.</p>
+    </div>
+  </div>
+</fieldset>
+<script>
+function exposureSelectedSites() {
+  return new Set(Array.from(document.querySelectorAll('input.site-pick:checked')).map(function (cb) { return cb.value; }));
+}
+function toggleExposure() {
+  const all = document.getElementById('allSites');
+  const detail = document.getElementById('exposure-detail');
+  if (!all || !detail) return;
+  detail.style.display = all.checked ? 'none' : '';
+  const selected = exposureSelectedSites();
+  document.querySelectorAll('.subnet-group[data-site]').forEach(function (g) {
+    g.style.display = selected.has(g.dataset.site) ? '' : 'none';
+  });
+  toggleExposureSubnets('egress', selected);
+  toggleExposureSubnets('ingress', selected);
+  syncIngressSubnets();
+}
+function onAllSubnetsToggle(dir, cb) {
+  // Unchecking "all subnets" starts from the state the user already had
+  // (everything allowed) and lets them carve subnets out, rather than
+  // presenting an empty list that silently means "none".
+  if (!cb.checked) {
+    document.querySelectorAll('#' + dir + '-subnets input[type="checkbox"]').forEach(function (i) { i.checked = true; });
+  }
+  toggleExposure();
+}
+function toggleExposureSubnets(dir, selected) {
+  const all = document.querySelector('input[name="' + dir + 'AllSubnets"]');
+  const box = document.getElementById(dir + '-subnets');
+  if (!all || !box) return;
+  if (!selected) selected = exposureSelectedSites();
+  box.style.display = (all.checked || selected.size === 0) ? 'none' : '';
+}
+function syncIngressSubnets() {
+  const box = document.getElementById('ingress-self-subnets');
+  if (!box) return;
+  const checked = new Set(Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map(function (i) { return i.value; }));
+  const cidrs = Array.from(document.querySelectorAll('input[name="lanCIDR"]')).map(function (i) { return i.value.trim(); }).filter(Boolean);
+  box.innerHTML = '';
+  cidrs.forEach(function (c) {
+    const label = document.createElement('label');
+    label.className = 'check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.name = 'ingressSubnet';
+    input.value = c;
+    if (checked.has(c)) input.checked = true;
+    const code = document.createElement('code');
+    code.textContent = c;
+    label.appendChild(input);
+    label.appendChild(code);
+    box.appendChild(label);
+  });
+}
+</script>
+{{end}}

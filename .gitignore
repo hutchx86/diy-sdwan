@@ -1,0 +1,13 @@
+*.bin
+*.img
+
+# local agent settings (may contain pasted credentials)
+.claude/settings.local.json
+
+# build output and local dev fixtures (never publish)
+/sdwand
+/local-dev-sites.json
+
+# UI-managed reporter configuration contains the report key
+/reporter.json
+/.reporter-*.json.tmp

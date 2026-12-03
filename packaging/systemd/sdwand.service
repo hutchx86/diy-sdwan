@@ -1,0 +1,45 @@
+[Unit]
+Description=Self-hosted UniFi site-to-site SD-WAN daemon
+Documentation=https://github.com/hutchx86/diy-sdwan
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The inventory holds console API keys and WireGuard private keys, so the
+# daemon runs as a dedicated user. This unit does not expose the web UI.
+ExecStart=/usr/local/bin/sdwand -inventory /etc/sdwand/sites.json -sync-interval 5m serve
+Restart=on-failure
+RestartSec=5s
+
+User=sdwand
+Group=sdwand
+StateDirectory=sdwand
+ConfigurationDirectory=sdwand
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+# Put secrets (SESSION_KEY, OIDC_CLIENT_SECRET) in an EnvironmentFile owned
+# by sdwand, mode 0600. Flags are visible in ps and systemctl status.
+# EnvironmentFile=/etc/sdwand/env
+#
+# Web UI example:
+# ExecStart=/usr/local/bin/sdwand -inventory /etc/sdwand/sites.json \
+#   -sync-interval 5m -web-addr 127.0.0.1:8080 -auth-mode oidc \
+#   -oidc-issuer https://authentik.example.com/application/o/sdwand/ \
+#   -oidc-client-id CHANGEME \
+#   -oidc-redirect-url https://sdwand.example.com/auth/callback serve
+#
+# -manage-hub-wg is only for the hub. It needs wireguard-tools, User=root
+# because wg-quick requires uid 0, and ReadWritePaths=/etc/wireguard
+# /etc/sysctl.d. -wg-live-stats only needs AmbientCapabilities=CAP_NET_ADMIN.
+#
+# Stock consoles use a self-signed certificate. Pin each one with
+# `sdwand pin-site <site-id>` or pass -console-ca-file; avoid
+# -insecure-console-tls outside a path you already trust.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+# Test fixtures and documented examples use ordinary private ranges. The
+# allowlist stays narrow so a real lab address outside these examples is still
+# caught. The daemon's default overlay is 10.100.0.0/24.
+allow:10\.(?:0|5|8|9|100)\.
+allow:172\.16\.
+allow:192\.168\.(?:0|1|50|178)\.

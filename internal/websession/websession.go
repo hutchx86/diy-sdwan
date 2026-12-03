@@ -1,0 +1,146 @@
+// Package websession is the sdwand's one signed-cookie implementation,
+// shared by every web UI auth backend (internal/oidcauth,
+// internal/passwordauth) so there is one signing and verification path to
+// audit.
+package websession
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Session is what the sdwand's own signed cookie carries after a
+// successful login, regardless of which backend performed it. It
+// deliberately does not carry any IdP token or password, just enough
+// identity to show "logged in as", an anti-CSRF token, and an expiry.
+type Session struct {
+	Subject string    `json:"sub"`
+	Email   string    `json:"email"`
+	CSRF    string    `json:"csrf"`
+	Expiry  time.Time `json:"exp"`
+}
+
+// DefaultCookieName is host-only, Secure and Path=/, as the __Host-
+// prefix requires. A sibling subdomain cannot set or shadow it.
+const DefaultCookieName = "__Host-sdwand_session"
+
+var ErrInvalidSession = errors.New("websession: invalid or expired session")
+
+// Sign encodes and HMAC-signs s using key, producing an opaque cookie
+// value. This is integrity (tamper-evidence), not confidentiality;
+// Subject/Email aren't secret, so a signed-but-readable cookie is fine;
+// nothing sensitive (API keys, WireGuard/password credentials) ever goes
+// near it.
+func Sign(key []byte, s Session) (string, error) {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return "", fmt.Errorf("websession: encoding session: %w", err)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(data)
+	sig := mac.Sum(nil)
+	return base64.RawURLEncoding.EncodeToString(data) + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
+// Parse verifies cookieValue's signature against key and checks expiry,
+// returning the Session if both hold. A session without a subject or CSRF
+// token is rejected, so a pre-CSRF cookie cannot survive an upgrade.
+func Parse(key []byte, cookieValue string) (Session, error) {
+	parts := strings.SplitN(cookieValue, ".", 2)
+	if len(parts) != 2 {
+		return Session{}, ErrInvalidSession
+	}
+	data, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return Session{}, ErrInvalidSession
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return Session{}, ErrInvalidSession
+	}
+
+	mac := hmac.New(sha256.New, key)
+	mac.Write(data)
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return Session{}, ErrInvalidSession
+	}
+
+	var s Session
+	if err := json.Unmarshal(data, &s); err != nil {
+		return Session{}, ErrInvalidSession
+	}
+	if s.Subject == "" || s.CSRF == "" || time.Now().After(s.Expiry) {
+		return Session{}, ErrInvalidSession
+	}
+	return s, nil
+}
+
+// NewCSRFToken returns a fresh random token for a session.
+func NewCSRFToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("websession: generating CSRF token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// ValidateCSRF reports whether r carries s's CSRF token. Safe methods pass
+// without a token. The token may arrive in the X-CSRF-Token header, the
+// csrf_token query parameter, or a urlencoded form field. Multipart
+// requests must use the header or query so this check does not read the
+// body before the handler's size limit applies.
+func ValidateCSRF(r *http.Request, s Session) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	token := r.Header.Get("X-CSRF-Token")
+	if token == "" {
+		token = r.URL.Query().Get("csrf_token")
+	}
+	if token == "" && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		if err := r.ParseForm(); err == nil {
+			token = r.PostFormValue("csrf_token")
+		}
+	}
+	return token != "" && s.CSRF != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.CSRF)) == 1
+}
+
+// Deny rejects an unauthenticated request. API-style requests get a 401,
+// not a redirect to the login page, so a scraper or JSON client never
+// mistakes the login HTML for data.
+func Deny(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/metrics") ||
+		strings.HasPrefix(r.URL.Path, "/healthz") ||
+		strings.Contains(r.Header.Get("Accept"), "application/json") {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":"authentication required"}`))
+		return
+	}
+	http.Redirect(w, r, "/auth/login", http.StatusFound)
+}
+
+type sessionContextKey struct{}
+
+// WithSession returns a context carrying s.
+func WithSession(ctx context.Context, s Session) context.Context {
+	return context.WithValue(ctx, sessionContextKey{}, s)
+}
+
+// SessionFromContext returns the Session stored by an auth middleware.
+func SessionFromContext(ctx context.Context) (Session, bool) {
+	s, ok := ctx.Value(sessionContextKey{}).(Session)
+	return s, ok
+}

@@ -1,0 +1,92 @@
+{{define "content"}}
+<h1>Settings</h1>
+<div class="panel">
+{{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
+<form method="post" action="/settings"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+  <div class="field">
+    <label for="topology">Topology</label>
+    <select id="topology" name="topology">
+      <option value="hub-and-spoke" {{if eq .Topology "hub-and-spoke"}}selected{{end}}>hub-and-spoke</option>
+      <option value="mesh" disabled {{if eq .Topology "mesh"}}selected{{end}}>mesh (not implemented)</option>
+    </select>
+    <p class="hint">
+      <strong>hub-and-spoke</strong> (recommended, and the only option that works today): every spoke
+      tunnels only into one hub - spokes need no public IP or port forwarding. This is the only topology
+      the WireGuard config generator (the "wg config" button) supports.<br><br>
+      <strong>mesh</strong>: every site tunnels directly to every other site. Modeled in the data layer
+      but <em>not implemented</em> - no per-pair WireGuard config generation exists, so a mesh inventory
+      can't actually be brought up. It's disabled here rather than selectable until that's built.
+    </p>
+  </div>
+  <button type="submit" class="primary">save</button>
+</form>
+</div>
+
+{{with .Reporter}}
+<h2>Orchestrator reporter</h2>
+<div class="panel">
+  {{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
+  {{if .ReadOnly}}
+    <p class="hint">
+      Configured by the service environment (<code>DIY_ORCHESTRATOR_*</code>).
+      Change it there and restart; the web UI cannot override it.
+    </p>
+    <dl>
+      <dt>Status</dt><dd>{{if .Enabled}}enabled{{else}}disabled{{end}}</dd>
+      <dt>Endpoint</dt><dd>{{if .Endpoint}}<code>{{.Endpoint}}</code>{{else}}<span class="muted">none</span>{{end}}</dd>
+      <dt>Interval</dt><dd>{{.IntervalSeconds}}s</dd>
+      <dt>Report key</dt><dd>{{if .KeySet}}set{{else}}not set{{end}}</dd>
+    </dl>
+  {{else}}
+    <p class="hint">
+      Posts a <code>diy.info/v1</code> monitoring report to a diy-orchestrator.
+      The report key is stored in <code>reporter.json</code> next to the
+      inventory with mode 0600. It is never shown again and is not included in
+      a backup bundle. Leave the key blank to keep the stored one.
+    </p>
+    <form method="post" action="/settings/reporter"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+      <div class="field">
+        <label class="check"><input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}}> Enable reporting</label>
+      </div>
+      <div class="field">
+        <label for="reporter-endpoint">Report endpoint</label>
+        <input id="reporter-endpoint" name="endpoint" value="{{.Endpoint}}" placeholder="https://orchestrator.example/api/v1/report">
+      </div>
+      <div class="field">
+        <label for="reporter-interval">Interval (seconds)</label>
+        <input id="reporter-interval" type="number" min="1" name="interval" value="{{.IntervalSeconds}}">
+      </div>
+      <div class="field">
+        <label for="reporter-ca">CA bundle (optional)</label>
+        <input id="reporter-ca" name="caFile" value="{{.CAFile}}" placeholder="/etc/sdwand/orchestrator-ca.pem">
+      </div>
+      <div class="field">
+        <label for="reporter-key">Report key</label>
+        <input id="reporter-key" type="password" name="key" autocomplete="new-password" placeholder="{{if .KeySet}}leave blank to keep the current key{{else}}diyo_&lt;id&gt;_&lt;secret&gt;{{end}}">
+        {{if .KeySet}}<p class="hint">A key is already stored. Leave this blank to keep it, or enter a replacement.</p>{{end}}
+      </div>
+      <button type="submit" class="primary">save reporter</button>
+    </form>
+  {{end}}
+</div>
+{{end}}
+
+<h2>Backup &amp; restore</h2>
+<div class="panel">
+  <p class="hint">
+    A bundle is a self-describing snapshot of this inventory (topology, every site, its
+    keys and settings). <strong>Backup</strong> includes secrets and can be restored on its own;
+    <strong>redacted</strong> strips API keys and WireGuard private keys so the file is safe to
+    share, but it can only be merged into an inventory that already holds those secrets.
+  </p>
+  <div class="actions">
+    <a class="btn" href="/export">download backup</a>
+    <a class="btn" href="/export?redact=1">download redacted</a>
+    <a class="btn" href="/import">import bundle…</a>
+  </div>
+  <p class="hint" style="margin-top:0.9rem">
+    Same format as <code>sdwand backup</code>, <code>export</code>, <code>import</code>,
+    and <code>restore</code> on the command line - a file from either works with the other.
+  </p>
+</div>
+{{end}}

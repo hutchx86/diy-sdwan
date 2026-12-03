@@ -1,0 +1,362 @@
+{{define "layout"}}<!doctype html>
+<html class="theme-{{.Accent}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>diy-sdwan{{if .Title}} - {{.Title}}{{end}}</title>
+<style>
+  :root {
+    --bg: #071019;
+    --bg-2: #0a1c1a;
+    --surface: #0e1d29;
+    --surface-2: #11283a;
+    --border: #1c3646;
+    --text: #e3f2ec;
+    --muted: #7096a0;
+    --accent: #22d3a5;
+    --accent-2: #2f80ed;
+    --accent-text: #06231b;
+    --ok-bg: rgba(34,211,165,0.12); --ok-text: #22d3a5; --ok-border: rgba(34,211,165,0.35);
+    --fail-bg: rgba(255,107,107,0.12); --fail-text: #ff6b6b; --fail-border: rgba(255,107,107,0.35);
+    --warn-bg: rgba(240,185,73,0.12); --warn-text: #f0b849; --warn-border: rgba(240,185,73,0.35);
+    --pill-bg: #12293a; --pill-text: #9fd8c9;
+    --radius: 14px;
+    --shadow: 0 6px 20px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.3);
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg) radial-gradient(ellipse 80% 50% at 50% -10%, var(--bg-2), var(--bg) 70%) fixed;
+    color: var(--text);
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 0 1.25rem 3rem;
+    line-height: 1.5;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1.25rem 0;
+    margin-bottom: 1.5rem;
+    border-bottom: 1px solid var(--border);
+  }
+  header .brand { font-weight: 700; font-size: 1.1rem; letter-spacing: -0.01em; color: var(--text); text-decoration: none; }
+  header .brand:hover { color: var(--text); }
+  header .brand:hover .dot { text-shadow: 0 0 12px rgba(34,211,165,0.9); }
+  header .brand .dot { color: var(--accent); text-shadow: 0 0 8px rgba(34,211,165,0.6); }
+  nav a {
+    color: var(--muted);
+    text-decoration: none;
+    margin-left: 1.25rem;
+    font-size: 0.9rem;
+    font-weight: 500;
+  }
+  nav a:hover { color: var(--text); }
+  h1 { font-size: 1.4rem; margin: 0 0 1rem; letter-spacing: -0.01em; }
+  h2 { font-size: 1.05rem; margin: 1.75rem 0 0.75rem; letter-spacing: -0.01em; }
+  .muted { color: var(--muted); font-size: 0.88rem; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 0.7rem 0.9rem; font-size: 0.9rem; }
+  thead th {
+    background: var(--pill-bg);
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border-bottom: 1px solid var(--border);
+  }
+  tbody tr:not(:last-child) td { border-bottom: 1px solid var(--border); }
+  tbody tr:hover { background: var(--pill-bg); }
+  .empty-row td { padding: 2rem; text-align: center; }
+
+  .pill {
+    display: inline-block;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--pill-bg);
+    color: var(--pill-text);
+    text-transform: capitalize;
+  }
+  .pill.ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid var(--ok-border); }
+  .pill.fail { background: var(--fail-bg); color: var(--fail-text); border: 1px solid var(--fail-border); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border); }
+  .conflict-reason { max-width: 22rem; }
+
+  code {
+    background: var(--pill-bg);
+    padding: 0.1rem 0.4rem;
+    border-radius: 4px;
+    font-size: 0.85em;
+  }
+
+  form.inline { display: inline; }
+  .actions { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+  a.link { color: var(--accent); text-decoration: none; font-weight: 500; font-size: 0.88rem; }
+  a.link:hover { text-decoration: underline; }
+
+  button, .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    line-height: 1.2;
+    min-height: 2.2rem;
+    padding: 0.4rem 0.8rem;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  button:hover, .btn:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary {
+    background: var(--accent);
+    color: var(--accent-text);
+    border-color: var(--accent);
+  }
+  button.primary:hover { opacity: 0.9; color: var(--accent-text); }
+  button.danger, .btn.danger { border-color: var(--fail-border); color: var(--fail-text); }
+  button.danger:hover, .btn.danger:hover { border-color: var(--fail-text); background: var(--fail-bg); color: var(--fail-text); }
+  button.warn { border-color: var(--warn-border); color: var(--warn-text); }
+  button.warn:hover { border-color: var(--warn-text); background: var(--warn-bg); color: var(--warn-text); }
+  .link-button { display: inline; background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-weight: 500; cursor: pointer; }
+  .link-button:hover { text-decoration: underline; }
+  tr.peer-group td { border-top: 1px solid var(--border); background: var(--pill-bg); }
+
+  .field { margin-bottom: 1.1rem; max-width: 32rem; }
+  label { display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.3rem; }
+  .hint { margin: 0.35rem 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+  .subnet-row { display: flex; gap: 0.5rem; margin-bottom: 0.4rem; }
+  .subnet-row input { flex: 1; }
+  fieldset.exposure { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem 1rem 0.2rem; margin: 0 0 1.1rem; }
+  fieldset.exposure legend { font-weight: 600; font-size: 0.85rem; padding: 0 0.4rem; }
+  fieldset.route-control { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem 1rem 0.2rem; margin: 0 0 1.1rem; }
+  fieldset.route-control legend { font-weight: 600; font-size: 0.85rem; padding: 0 0.4rem; }
+  .exposure-inline { display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 600; font-size: 0.85rem; margin: 0; }
+  .checklist { display: flex; flex-direction: column; gap: 0.3rem; }
+  .check { display: flex; align-items: center; gap: 0.45rem; font-weight: 500; font-size: 0.85rem; margin: 0; }
+  .check input[type="checkbox"], .exposure-inline input[type="checkbox"] { width: auto; margin: 0; flex: none; }
+  .subnet-checklist { border-left: 2px solid var(--border); padding-left: 0.8rem; margin: 0.4rem 0 0.6rem; display: flex; flex-direction: column; gap: 0.3rem; }
+  .subnet-group { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.4rem; }
+  input, select {
+    width: 100%;
+    font: inherit;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--text);
+  }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1.5rem; max-width: 32rem; }
+
+  textarea {
+    width: 100%;
+    height: 14rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.85rem;
+    padding: 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--pill-bg);
+    color: var(--text);
+  }
+  .banner {
+    padding: 0.7rem 1rem;
+    border-radius: 8px;
+    margin-bottom: 1rem;
+    font-size: 0.9rem;
+  }
+  .banner.fail { background: var(--fail-bg); color: var(--fail-text); border: 1px solid var(--fail-border); }
+  .banner.warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border); }
+
+  .detail-card { padding: 1.25rem 1.5rem; }
+  .detail-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding-bottom: 1rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border); }
+  .detail-label { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .detail-section { margin-top: 1rem; }
+  .detail-section:first-of-type { margin-top: 0; }
+  .detail-section table { margin-top: 0.5rem; }
+
+  .topo-card { padding: 0; position: relative; overflow: visible; }
+  .topo-card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
+  .node { stroke-width: 5; fill: var(--surface); }
+  .node-hub { fill: var(--accent-2); stroke: var(--accent-2); filter: drop-shadow(0 0 6px rgba(47,128,237,0.55)); }
+  .node-ok { stroke: var(--ok-text); filter: drop-shadow(0 0 5px rgba(34,211,165,0.45)); }
+  .node-fail { stroke: var(--fail-text); }
+  .node-warn { stroke: var(--warn-text); filter: drop-shadow(0 0 5px rgba(240,185,73,0.45)); }
+  .node-unknown { stroke: var(--muted); }
+  .node-label { font-size: 11px; font-weight: 700; fill: var(--accent-text); pointer-events: none; }
+  .site-caption { font-size: 12px; font-weight: 600; fill: var(--text); }
+  .site-address { font-size: 10px; fill: var(--muted); }
+  .link { stroke-width: 4; }
+  .link-ok { stroke: var(--ok-text); }
+  .link-fail { stroke: var(--fail-text); }
+  .link-unknown { stroke: var(--border); stroke-dasharray: 4 3; }
+  svg a { cursor: pointer; }
+  svg a circle { transition: stroke-width 0.1s; }
+  svg a:hover circle { stroke-width: 5; }
+
+  .legend { display: flex; gap: 1.2rem; margin: 1rem 0; font-size: 0.82rem; color: var(--muted); flex-wrap: wrap; }
+  .legend-item { display: flex; align-items: center; gap: 0.4rem; }
+  .dotlegend { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .dotlegend.hub { background: var(--accent-2); }
+  .dotlegend.ok { background: var(--ok-text); }
+  .dotlegend.fail { background: var(--fail-text); }
+  .dotlegend.warn { background: var(--warn-text); }
+  .dotlegend.unknown { background: var(--muted); }
+
+  .fab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 700;
+    padding: 0.5rem 1rem;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+    text-decoration: none;
+    box-shadow: 0 0 0 rgba(34,211,165,0.4);
+    transition: box-shadow 0.15s ease, transform 0.15s ease;
+  }
+  .fab:hover { box-shadow: 0 0 16px rgba(34,211,165,0.45); transform: translateY(-1px); }
+
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    gap: 1rem;
+  }
+  .site-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 1.1rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+  .site-card:hover { transform: translateY(-3px); border-color: var(--accent); }
+  .site-card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; }
+  .site-card-title { font-weight: 700; font-size: 1rem; }
+  .site-card-id { color: var(--muted); font-size: 0.78rem; }
+  .site-card dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.7rem; font-size: 0.85rem; }
+  .site-card dt { color: var(--muted); font-weight: 600; }
+  .site-card dt::after { content: ":"; }
+  .site-card dd { margin: 0; }
+  .site-card-status { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+  .site-card-footer { margin-top: auto; padding-top: 0.6rem; border-top: 1px solid var(--border); }
+  .empty-card { padding: 2.5rem; text-align: center; }
+
+  /* Per-user accent themes (cookie sdwand_accent, default green).
+     The class is set on the root element; these override the :root accent
+     defaults. --bg/--bg-2 are the page background and its top glow, tinted
+     toward the accent so the whole page picks up the colour. */
+  .theme-indigo { --accent: #6366f1; --accent-text: #ffffff; --bg: #07081a; --bg-2: #0f1236; --map-bg: #0b0d28; }
+  .theme-turquoise { --accent: #14b8a6; --accent-text: #06231b; --bg: #051514; --bg-2: #08282a; --map-bg: #07201f; }
+  .theme-green { --accent: #22d3a5; --accent-text: #06231b; --bg: #06150f; --bg-2: #0a201a; --map-bg: #081d17; }
+  .theme-yellow { --accent: #f0b849; --accent-text: #231b06; --bg: #16130a; --bg-2: #29210a; --map-bg: #1d180b; }
+  .theme-pink { --accent: #ec4899; --accent-text: #ffffff; --bg: #160813; --bg-2: #2a0d20; --map-bg: #1e0b18; }
+  .topo-card { background: var(--map-bg, var(--surface)); display: flex; align-items: center; justify-content: center; }
+  /* Star map beside an (essentially empty) info panel. */
+  .topo-layout { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  .info-card { background: var(--map-bg, var(--surface)); min-height: 16rem; padding: 1.25rem; }
+  @media (max-width: 760px) { .topo-layout { grid-template-columns: 1fr; } }
+  .accent-picker { display: inline-flex; align-items: center; gap: 0.35rem; margin-left: 1.25rem; }
+  .accent-picker button.chip { width: 15px; height: 15px; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid var(--border); cursor: pointer; }
+  .accent-picker button.chip.selected { box-shadow: 0 0 0 2px var(--text); }
+  .chip-indigo { background: #6366f1; }
+  .chip-turquoise { background: #14b8a6; }
+  .chip-green { background: #22d3a5; }
+  .chip-yellow { background: #f0b849; }
+  .chip-pink { background: #ec4899; }
+  button.ok { border-color: var(--ok-border); color: var(--ok-text); }
+  button.ok:hover { border-color: var(--ok-text); background: var(--ok-bg); color: var(--ok-text); }
+  /* Route toggles sit centered in the reachable-subnets table. */
+  table.routes-table th:last-child, table.routes-table td:last-child { text-align: center; }
+  table.routes-table td { vertical-align: middle; }
+</style>
+</head>
+<body{{if .ThroughputPollMillis}} data-throughput-poll-ms="{{.ThroughputPollMillis}}"{{end}}>
+<header>
+  <a class="brand" href="/"><span class="dot">●</span> diy-sdwan</a>
+  <nav><a href="/">topology</a><a href="/sites">sites</a><a href="/sites/new">add site</a><a href="/settings">settings</a><a href="https://github.com/hutchx86/diy-sdwan" rel="noopener">source</a><form class="inline accent-picker" method="post" action="/theme"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="return" value="{{.CurrentPath}}">{{$cur := .Accent}}{{range .AccentOptions}}<button type="submit" name="accent" value="{{.}}" class="chip chip-{{.}}{{if eq . $cur}} selected{{end}}" title="Use the {{.}} accent" aria-label="{{.}} accent"></button>{{end}}</form><form class="inline" method="post" action="/auth/logout"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit" class="link-button">log out</button></form></nav>
+</header>
+{{with .EndpointDrift}}{{if .Stale}}
+<div class="banner warn">
+  <strong>Hub endpoint drifted.</strong> Advertised as <code>{{.Advertised}}</code> but this host's current public IP is <code>{{.Current}}</code> (checked {{.CheckedAt.Format "2006-01-02 15:04:05 MST"}}).
+  Update it with <code>sdwand set-endpoint &lt;hub-id&gt; {{.Current}}:&lt;port&gt;</code>, then every spoke synced before this needs its <code>.conf</code> manually re-imported - there's no API to push an endpoint change into an already-imported WireGuard client. Consider advertising a DDNS hostname instead to avoid this going forward.
+</div>
+{{end}}{{end}}
+{{with .DisabledLinks}}
+<div class="banner warn">
+  <strong>Routes disabled.</strong> {{range $i, $l := .}}{{if $i}}, {{end}}<a class="link" href="/sites/{{$l.SiteID}}/wgconf">{{$l.SiteName}}</a> &rarr; <a class="link" href="/sites/{{$l.PeerID}}/wgconf">{{$l.PeerName}}</a>{{end}}. These are manual overrides - clear them on the owning site's page to restore the routes.
+</div>
+{{end}}
+{{template "content" .}}
+{{if .ThroughputPollMillis}}<script>
+  (function () {
+    var ms = Number(document.body.dataset.throughputPollMs);
+    if (!ms) return;
+    var busy = false;
+
+    function rateText(s) {
+      if (!s || !s.known) return "\u2014";
+      return "\u2193 " + s.rx + "  \u2191 " + s.tx;
+    }
+
+    function apply(data) {
+      var total = data.total || {};
+      document.querySelectorAll("[data-throughput-total]").forEach(function (el) {
+        var field = el.dataset.throughputTotal;
+        if (field === "rx") el.textContent = total.known ? "\u2193 " + total.rx : "\u2014";
+        if (field === "tx") el.textContent = total.known ? "\u2191 " + total.tx : "\u2014";
+        if (field === "window") el.textContent = total.known && total.window ? "(over " + total.window + ")" : "";
+      });
+      var sites = data.sites || {};
+      document.querySelectorAll("[data-throughput-site]").forEach(function (el) {
+        el.textContent = rateText(sites[el.dataset.throughputSite]);
+      });
+    }
+
+    function poll() {
+      if (busy || document.hidden) return;
+      busy = true;
+      fetch("/throughput", {headers: {"Accept": "application/json"}, credentials: "same-origin"})
+        .then(function (r) {
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return r.json();
+        })
+        .then(apply)
+        .catch(function () {
+          // Keep the last values; the next tick retries.
+        })
+        .then(function () { busy = false; });
+    }
+
+    setInterval(poll, ms);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) poll();
+    });
+  })();
+</script>{{end}}
+</body>
+</html>{{end}}

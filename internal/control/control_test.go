@@ -1,0 +1,171 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeExecutor struct {
+	calls  int32
+	result map[string]any
+	err    error
+}
+
+func (f *fakeExecutor) ExecuteControl(ctx context.Context, action string, params map[string]any) (any, error) {
+	atomic.AddInt32(&f.calls, 1)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return map[string]any{"action": action, "site_id": params["site_id"]}, nil
+}
+
+func TestRunExecutesAndPostsResult(t *testing.T) {
+	var polls int32
+	results := make(chan map[string]any, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commands":
+			if atomic.AddInt32(&polls, 1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"command": map[string]any{
+						"id": "cmd-1", "action": "site.sync",
+						"params": map[string]any{"site_id": "site-a"},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/commands/cmd-1/result":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			results <- body
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exec := &fakeExecutor{}
+	c, err := New(Config{
+		Endpoint: srv.URL, Key: "diyo_test_key", Interval: 5 * time.Millisecond,
+		Timeout: time.Second, httpClient: srv.Client(),
+	}, exec, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go c.Run(ctx)
+
+	select {
+	case body := <-results:
+		if body["status"] != "succeeded" {
+			t.Fatalf("status = %v, want succeeded", body["status"])
+		}
+		result, ok := body["result"].(map[string]any)
+		if !ok {
+			t.Fatalf("result = %#v, want an object", body["result"])
+		}
+		if result["site_id"] != "site-a" || result["action"] != "site.sync" {
+			t.Fatalf("result = %#v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the result")
+	}
+	if got := atomic.LoadInt32(&exec.calls); got != 1 {
+		t.Fatalf("executor calls = %d, want 1", got)
+	}
+}
+
+func TestRedeliveredCommandIsNotExecutedTwice(t *testing.T) {
+	var polls, posts int32
+	results := make(chan map[string]any, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commands":
+			if atomic.AddInt32(&polls, 1) <= 2 {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"command": map[string]any{
+						"id": "cmd-1", "action": "site.sync",
+						"params": map[string]any{"site_id": "site-a"},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/commands/cmd-1/result":
+			atomic.AddInt32(&posts, 1)
+			results <- map[string]any{}
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exec := &fakeExecutor{}
+	c, err := New(Config{
+		Endpoint: srv.URL, Key: "diyo_test_key", Interval: 5 * time.Millisecond,
+		Timeout: time.Second, httpClient: srv.Client(),
+	}, exec, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go c.Run(ctx)
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-results:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for the result")
+		}
+	}
+	if got := atomic.LoadInt32(&exec.calls); got != 1 {
+		t.Fatalf("executor calls = %d, want 1", got)
+	}
+	if got := atomic.LoadInt32(&posts); got != 2 {
+		t.Fatalf("result posts = %d, want 2", got)
+	}
+}
+
+func TestControlBase(t *testing.T) {
+	cases := []struct {
+		in, want string
+		wantErr  bool
+	}{
+		{"https://orch.example/api/v1/report", "https://orch.example", false},
+		{"https://orch.example/prefix/api/v1/report", "https://orch.example/prefix", false},
+		{"http://orch.example/api/v1/report", "", true},
+		{"https://orch.example/api/v1/report?x=1", "https://orch.example", false},
+		{"https://orch.example/other", "", true},
+		{"", "", true},
+	}
+	for _, tc := range cases {
+		got, err := controlBase(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("controlBase(%q) = %q, want an error", tc.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("controlBase(%q): %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("controlBase(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

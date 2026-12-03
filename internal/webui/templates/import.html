@@ -1,0 +1,51 @@
+{{define "content"}}
+<h1>Import inventory</h1>
+
+{{with .View.Error}}<div class="banner fail">{{.}}</div>{{end}}
+
+{{with .View.Result}}
+<div class="banner warn">
+  {{if .Replaced}}Inventory replaced.{{else}}Merge applied.{{end}}
+  {{if .Added}}Added: {{range .Added}}<code>{{.}}</code> {{end}}{{end}}
+  {{if .Updated}}Updated: {{range .Updated}}<code>{{.}}</code> {{end}}{{end}}
+  {{if .Skipped}}Skipped (already present): {{range .Skipped}}<code>{{.}}</code> {{end}}{{end}}
+  {{if .SafetyCopy}}A pre-restore copy of the previous inventory was saved to <code>{{.SafetyCopy}}</code>.{{end}}
+  Run a sync to push any changed routing/firewall state to the consoles.
+</div>
+{{end}}
+
+<div class="panel">
+<form method="post" action="/import?csrf_token={{$.CSRF}}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+  <div class="field">
+    <label for="bundle">Bundle file</label>
+    <input type="file" id="bundle" name="bundle" accept=".json,application/json" required>
+    <p class="hint">
+      A file written by the <code>backup</code>/<code>export</code> command, the
+      <a class="link" href="/export">export download</a>, or a bare
+      <code>sites.json</code>. Redacted exports can only be merged.
+    </p>
+  </div>
+
+  <div class="field">
+    <label class="check"><input type="checkbox" name="merge"> Merge into the existing inventory</label>
+    <p class="hint">
+      Adds new sites and leaves existing ones untouched (sites already present are skipped).
+      With this off, the bundle <strong>replaces</strong> the whole inventory.
+    </p>
+  </div>
+  <div class="field">
+    <label class="check"><input type="checkbox" name="overwrite"> Merge: overwrite sites with the same id</label>
+    <p class="hint">Only meaningful with merge. Without it, an id that already exists is skipped.</p>
+  </div>
+  <div class="field">
+    <label class="check"><input type="checkbox" name="force"> Replace anyway (non-empty inventory)</label>
+    <p class="hint">
+      Required to replace an inventory that already has sites. A timestamped pre-restore
+      copy of the current file is always saved next to it first.
+    </p>
+  </div>
+
+  <button type="submit" class="primary">import</button>
+</form>
+</div>
+{{end}}

@@ -1,0 +1,44 @@
+# Example only. Copy into your compose stack and adjust the paths.
+services:
+  sdwand:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+    restart: unless-stopped
+    volumes:
+      # Mount the directory, not just sites.json: the inventory uses
+      # temp-file-plus-rename writes and a .lock sidecar, and the directory
+      # must be writable by the image's nonroot uid (65532). Files in it must
+      # be mode 0600; the daemon refuses group- or world-readable inventories.
+      - ./sdwand-data:/etc/sdwand
+    # Uncomment to enable the web UI. Pick one auth mode.
+    # command:
+    #   - "-sync-interval=5m"
+    #   - "-web-addr=0.0.0.0:8080"
+    #   - "-trusted-proxy-addr=pangolin.internal"
+    #   # OIDC:
+    #   - "-auth-mode=oidc"
+    #   - "-oidc-issuer=https://authentik.example.com/application/o/sdwand/"
+    #   - "-oidc-client-id=CHANGEME"
+    #   - "-oidc-client-secret=CHANGEME"
+    #   - "-oidc-redirect-url=https://sdwand.example.com/auth/callback"
+    #   # Or a local password, set first with:
+    #   # echo -n 'secret' | docker compose run --rm -T sdwand \
+    #   #   -password-file /etc/sdwand/passwd.json set-password admin
+    #   # - "-auth-mode=password"
+    #   # - "-password-file=/etc/sdwand/passwd.json"
+    #   - "-session-key=CHANGEME_32_BYTES_HEX_MIN"
+    # ports:
+    #   - "8080:8080"
+    #
+    # Hub mode (local WireGuard interface) needs root because wg-quick
+    # requires uid 0, plus the capabilities and device below.
+    # user: "0"
+    # cap_add:
+    #   - NET_ADMIN
+    # devices:
+    #   - /dev/net/tun
+    # sysctls:
+    #   - net.ipv4.ip_forward=1
+    # ports:
+    #   - "51820:51820/udp"

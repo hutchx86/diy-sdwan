@@ -1,0 +1,64 @@
+{{define "content"}}
+<div class="topo-card-header">
+  <h1 style="margin:0">Topology</h1>
+  <a class="fab" href="/sites/new">+ Add Site</a>
+</div>
+{{$v := .View}}
+{{if $v.HasHub}}
+<p class="muted">Hub throughput (all tunnels):
+  <strong data-throughput-total="rx">&darr; {{if $v.RateRx}}{{$v.RateRx}}{{else}}-{{end}}</strong> &nbsp;
+  <strong data-throughput-total="tx">&uarr; {{if $v.RateTx}}{{$v.RateTx}}{{else}}-{{end}}</strong>
+  <span class="muted" data-throughput-total="window">{{if $v.RateWindow}}(over {{$v.RateWindow}}){{end}}</span>
+</p>
+{{end}}
+{{if $v.Unsupported}}
+<div class="banner fail">Star view needs hub-and-spoke topology (currently: {{$v.Topology}}). <a class="link" href="/settings">Change topology</a>.</div>
+{{else if not $v.HasHub}}
+<div class="banner fail">No hub site yet - <a class="link" href="/sites/new">add one</a> to see the star view.</div>
+{{else}}
+<div class="topo-layout">
+  <div>
+    <div class="card topo-card">
+    <svg viewBox="{{$v.MinX}} {{$v.MinY}} {{$v.Width}} {{$v.Height}}" width="100%" style="display:block; margin:0 auto; max-width:{{$v.Width}}px; height:auto;">
+      {{range $v.Spokes}}
+      <line x1="{{$v.Hub.X}}" y1="{{$v.Hub.Y}}" x2="{{.X}}" y2="{{.Y}}" class="link link-{{.StatusClass}}" />
+      {{end}}
+      <circle cx="{{$v.Hub.X}}" cy="{{$v.Hub.Y}}" r="{{$v.Hub.R}}" class="node node-hub" />
+      <text x="{{$v.Hub.NameX}}" y="{{$v.Hub.NameY}}" text-anchor="middle" dominant-baseline="middle" class="node-label">HUB</text>
+      <text x="{{$v.Hub.AddrX}}" y="{{$v.Hub.AddrY}}" text-anchor="middle" dominant-baseline="middle" class="site-caption">{{$v.Hub.Name}}</text>
+      {{range $v.Spokes}}
+      <a href="/sites/{{.ID}}/wgconf">
+        <circle cx="{{.X}}" cy="{{.Y}}" r="{{.R}}" class="node {{if .Warn}}node-warn{{else}}node-{{.StatusClass}}{{end}}" />
+        <text x="{{.NameX}}" y="{{.NameY}}" text-anchor="{{.Anchor}}" dominant-baseline="middle" class="site-caption">{{.Name}}</text>
+        <text x="{{.AddrX}}" y="{{.AddrY}}" text-anchor="{{.Anchor}}" dominant-baseline="middle" class="site-address">{{.Address}}</text>
+      </a>
+      {{end}}
+    </svg>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><span class="dotlegend hub"></span> hub</span>
+      <span class="legend-item"><span class="dotlegend ok"></span> synced ok</span>
+      <span class="legend-item"><span class="dotlegend fail"></span> sync failed</span>
+      <span class="legend-item"><span class="dotlegend warn"></span> routes disabled by hand</span>
+      <span class="legend-item"><span class="dotlegend unknown"></span> never synced</span>
+    </div>
+    <p class="muted">Click a spoke to view its WireGuard config.</p>
+  </div>
+  <div class="card info-card" aria-label="Tunnel throughput">
+    <span class="detail-label">Tunnel throughput</span>
+    {{if $v.Peers}}
+    <table>
+      <thead><tr><th>Site</th><th>Rate</th></tr></thead>
+      <tbody>
+      {{range $v.Peers}}
+      <tr><td>{{.Name}}</td><td data-throughput-site="{{.ID}}">{{if .Rate}}{{.Rate}}{{else}}<span class="muted">-</span>{{end}}</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{else}}
+    <p class="muted">No other sites yet.</p>
+    {{end}}
+  </div>
+</div>
+{{end}}
+{{end}}

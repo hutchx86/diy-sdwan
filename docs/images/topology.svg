@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 380" role="img" aria-labelledby="title desc">
+  <title id="title">Hub-and-spoke WireGuard topology</title>
+  <desc id="desc">Spokes dial WireGuard to the hub host. The hub pushes static routes and firewall policies to each UniFi console over HTTPS.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+    <style>
+      .box { fill: #f8fafc; stroke: #334155; stroke-width: 2; rx: 10; }
+      .hub { fill: #e0f2fe; }
+      .label { fill: #0f172a; font: 600 15px system-ui, sans-serif; }
+      .sub { fill: #475569; font: 13px system-ui, sans-serif; }
+      .wire { stroke: #0f766e; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+      .api { stroke: #4b5563; stroke-width: 1.8; stroke-dasharray: 7 5; fill: none; marker-end: url(#arrow); }
+      .legend { fill: #334155; font: 12px system-ui, sans-serif; }
+      .key { stroke-width: 3; fill: none; }
+    </style>
+  </defs>
+
+  <rect class="box hub" x="330" y="28" width="200" height="84"/>
+  <text class="label" x="430" y="58" text-anchor="middle">Hub host</text>
+  <text class="sub" x="430" y="80" text-anchor="middle">sdwand + wg0</text>
+  <text class="sub" x="430" y="98" text-anchor="middle">public WireGuard endpoint</text>
+
+  <rect class="box" x="40" y="240" width="200" height="84"/>
+  <text class="label" x="140" y="270" text-anchor="middle">Spoke</text>
+  <text class="sub" x="140" y="292" text-anchor="middle">UniFi console</text>
+  <text class="sub" x="140" y="310" text-anchor="middle">imported WG client</text>
+
+  <rect class="box" x="330" y="240" width="200" height="84"/>
+  <text class="label" x="430" y="270" text-anchor="middle">Spoke</text>
+  <text class="sub" x="430" y="292" text-anchor="middle">UniFi console</text>
+  <text class="sub" x="430" y="310" text-anchor="middle">imported WG client</text>
+
+  <rect class="box" x="620" y="240" width="200" height="84"/>
+  <text class="label" x="720" y="270" text-anchor="middle">Spoke (optional)</text>
+  <text class="sub" x="720" y="292" text-anchor="middle">FRITZ!Box</text>
+  <text class="sub" x="720" y="310" text-anchor="middle">AVM WireGuard client</text>
+
+  <path class="wire" d="M140,240 L370,112"/>
+  <path class="wire" d="M430,240 L430,112"/>
+  <path class="wire" d="M720,240 L490,112"/>
+
+  <path class="api" d="M330,90 C250,120 220,170 150,240"/>
+  <path class="api" d="M390,112 C380,160 400,200 425,240"/>
+  <path class="api" d="M530,90 C610,120 640,170 710,240"/>
+
+  <text class="legend" x="430" y="158" text-anchor="middle">WireGuard data plane</text>
+  <text class="legend" x="430" y="176" text-anchor="middle">HTTPS: routes and firewall policies</text>
+
+  <line class="key" x1="300" y1="348" x2="340" y2="348" stroke="#0f766e"/>
+  <text class="legend" x="348" y="352">WireGuard tunnel</text>
+  <line class="key" x1="500" y1="348" x2="540" y2="348" stroke="#4b5563" stroke-dasharray="7 5"/>
+  <text class="legend" x="548" y="352">console API</text>
+</svg>
