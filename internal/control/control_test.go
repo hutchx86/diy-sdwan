@@ -54,16 +54,24 @@ func TestRunExecutesAndPostsResult(t *testing.T) {
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	done := make(chan struct{})
 	exec := &fakeExecutor{}
 	c, err := New(Config{
 		Endpoint: srv.URL, Key: "diyo_test_key", Interval: 5 * time.Millisecond,
 		Timeout: time.Second, httpClient: srv.Client(),
 	}, exec, t.Logf)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	go c.Run(ctx)
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	select {
 	case body := <-results:
@@ -114,16 +122,24 @@ func TestRedeliveredCommandIsNotExecutedTwice(t *testing.T) {
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	done := make(chan struct{})
 	exec := &fakeExecutor{}
 	c, err := New(Config{
 		Endpoint: srv.URL, Key: "diyo_test_key", Interval: 5 * time.Millisecond,
 		Timeout: time.Second, httpClient: srv.Client(),
 	}, exec, t.Logf)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	go c.Run(ctx)
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	for i := 0; i < 2; i++ {
 		select {
