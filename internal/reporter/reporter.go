@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
+	"github.com/hutchx86/diy-sdwan/internal/hoststats"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
 	"github.com/hutchx86/diy-sdwan/internal/wgstats"
@@ -132,6 +133,8 @@ type Input struct {
 	// CertStatus maps a site ID to ok, changed, unpinned or unavailable.
 	// Empty or absent means the reporter did not check the console cert.
 	CertStatus map[string]string
+	// Host is the local CPU, memory, storage and temperature sample.
+	Host hoststats.Snapshot
 }
 
 // Build turns a snapshot of the daemon's state into a diy.info/v1 report.
@@ -645,6 +648,24 @@ func buildMetrics(in Input, now time.Time) []Metric {
 				metric("tx.bytes_per_second", "TX", "bytes_per_second", tx),
 			)
 		}
+	}
+	if in.Host.CPUPercent != nil {
+		out = append(out, metric("cpu.percent", "CPU", "percent", *in.Host.CPUPercent))
+	}
+	if in.Host.MemTotalBytes > 0 {
+		out = append(out,
+			metric("mem.used_bytes", "Memory used", "bytes", in.Host.MemUsedBytes),
+			metric("mem.total_bytes", "Memory total", "bytes", in.Host.MemTotalBytes),
+		)
+	}
+	if in.Host.StorageTotalBytes > 0 {
+		out = append(out,
+			metric("storage.used_bytes", "Storage used", "bytes", in.Host.StorageUsedBytes),
+			metric("storage.total_bytes", "Storage total", "bytes", in.Host.StorageTotalBytes),
+		)
+	}
+	if in.Host.TempCelsius != nil {
+		out = append(out, metric("temp.celsius", "Temp", "celsius", *in.Host.TempCelsius))
 	}
 	return out
 }

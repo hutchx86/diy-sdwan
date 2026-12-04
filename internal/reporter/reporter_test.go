@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
+	"github.com/hutchx86/diy-sdwan/internal/hoststats"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
 	"github.com/hutchx86/diy-sdwan/internal/wgstats"
@@ -208,6 +209,30 @@ func TestBuild_ReportShape(t *testing.T) {
 	}
 	if strings.Contains(string(data), "adopted") {
 		t.Errorf("instance.adopted should be omitted: %s", data)
+	}
+}
+
+func TestBuild_HostMetrics(t *testing.T) {
+	now := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
+	in := testInput(now)
+	cpu, temp := 42.5, 51.0
+	in.Host = hoststats.Snapshot{
+		CPUPercent: &cpu, TempCelsius: &temp,
+		MemUsedBytes: 2e9, MemTotalBytes: 4e9,
+		StorageUsedBytes: 1e10, StorageTotalBytes: 3.2e10,
+	}
+	r := Build(in)
+	for key, want := range map[string]any{
+		"cpu.percent":         42.5,
+		"mem.used_bytes":      uint64(2e9),
+		"mem.total_bytes":     uint64(4e9),
+		"storage.used_bytes":  uint64(1e10),
+		"storage.total_bytes": uint64(3.2e10),
+		"temp.celsius":        51.0,
+	} {
+		if got := mustMetric(t, r.Metrics, key).Value; got != want {
+			t.Errorf("%s = %v, want %v", key, got, want)
+		}
 	}
 }
 

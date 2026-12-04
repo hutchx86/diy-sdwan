@@ -14,6 +14,7 @@ import (
 
 	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
+	"github.com/hutchx86/diy-sdwan/internal/hoststats"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
 	"github.com/hutchx86/diy-sdwan/internal/reporter"
 	"github.com/hutchx86/diy-sdwan/internal/site"
@@ -47,6 +48,7 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	started := time.Now()
+	hostStats := hoststats.NewCollector()
 
 	repCfg, repEnvSet, err := reporter.ConfigFromEnv()
 	if err != nil {
@@ -151,6 +153,7 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 			Started:      started,
 			SyncInterval: syncInterval,
 			FallbackID:   hostname,
+			Host:         hostStats.Sample(),
 		}
 		inv, err := site.Load(invPath)
 		if err != nil {
