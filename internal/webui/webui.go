@@ -207,7 +207,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /sites/{id}/delete", s.handleDeleteConfirmForm)
 	mux.HandleFunc("POST /sites/{id}/delete", s.handleDeleteSite)
 	mux.HandleFunc("GET /settings", s.handleSettingsForm)
-	mux.HandleFunc("POST /settings", s.handleUpdateSettings)
 	mux.HandleFunc("POST /settings/reporter", s.handleUpdateReporter)
 	mux.HandleFunc("POST /settings/control", s.handleUpdateControlKey)
 	mux.HandleFunc("POST /theme", s.handleSetTheme)
@@ -1276,23 +1275,15 @@ func fritzboxLANAddress(s site.Site) string {
 }
 
 func (s *Server) handleSettingsForm(w http.ResponseWriter, r *http.Request) {
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.renderSettings(w, r, inv.Topology, "", s.reporterView(""))
+	s.renderSettings(w, r, s.reporterView(""))
 }
 
-func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, topology site.Topology, topologyErr string, rep *reporterView) {
-	s.renderSettingsWithControlError(w, r, topology, topologyErr, rep, "")
+func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, rep *reporterView) {
+	s.renderSettingsWithControlError(w, r, rep, "")
 }
 
-func (s *Server) renderSettingsWithControlError(w http.ResponseWriter, r *http.Request, topology site.Topology, topologyErr string, rep *reporterView, controlErr string) {
-	data := map[string]any{"Title": "settings", "Topology": topology}
-	if topologyErr != "" {
-		data["Error"] = topologyErr
-	}
+func (s *Server) renderSettingsWithControlError(w http.ResponseWriter, r *http.Request, rep *reporterView, controlErr string) {
+	data := map[string]any{"Title": "settings"}
 	if rep != nil {
 		data["Reporter"] = rep
 	}
@@ -1357,46 +1348,6 @@ func (s *Server) reporterView(errMsg string) *reporterView {
 	return view
 }
 
-func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
-		return
-	}
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	topology := site.Topology(r.FormValue("topology"))
-	if topology != site.TopologyMesh && topology != site.TopologyHubSpoke {
-		s.renderSettings(w, r, inv.Topology,
-			fmt.Sprintf("unknown topology %q", topology), s.reporterView(""))
-		return
-	}
-	// Mesh is modeled but not implemented (no WireGuard config generation
-	// for it, see wgconf's package doc). Reject it loudly rather than
-	// letting an operator select a topology that can't actually come up,
-	// which is exactly the footgun the old mesh default created. Kept as
-	// a handler-level gate rather than deleting the mesh constant so a
-	// future implementation only has to flip Topology.Implemented.
-	if !topology.Implemented() {
-		s.renderSettings(w, r, inv.Topology,
-			fmt.Sprintf("topology %q isn't implemented yet, only hub-and-spoke can generate WireGuard configs; mesh is not selectable", topology),
-			s.reporterView(""))
-		return
-	}
-
-	if _, err := site.Update(s.InvPath, func(inv *site.Inventory) error {
-		inv.Topology = topology
-		return nil
-	}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, "/", http.StatusFound)
-}
-
 // handleUpdateReporter saves the orchestrator reporter configuration. The
 // key arrives in a POST body (never a URL), is handed straight to the
 // manager, and is never rendered back.
@@ -1409,15 +1360,10 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 
 	if r.FormValue("enabled") == "" {
 		if err := s.Reporter.Disable(); err != nil {
-			s.renderSettings(w, r, inv.Topology, "", s.reporterView(err.Error()))
+			s.renderSettings(w, r, s.reporterView(err.Error()))
 			return
 		}
 		http.Redirect(w, r, "/settings", http.StatusFound)
@@ -1432,7 +1378,7 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 			view.Enabled = true
 			view.Endpoint = strings.TrimSpace(r.FormValue("endpoint"))
 			view.CAFile = strings.TrimSpace(r.FormValue("caFile"))
-			s.renderSettings(w, r, inv.Topology, "", view)
+			s.renderSettings(w, r, view)
 			return
 		}
 		interval = n
@@ -1450,7 +1396,7 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		view.Endpoint = cfg.Endpoint
 		view.IntervalSeconds = interval
 		view.CAFile = cfg.CAFile
-		s.renderSettings(w, r, inv.Topology, "", view)
+		s.renderSettings(w, r, view)
 		return
 	}
 	http.Redirect(w, r, "/settings", http.StatusFound)
@@ -1460,12 +1406,7 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 // applies it: the control loop is started once with the daemon.
 func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) {
 	if s.ControlKeyEnvSet {
-		inv, _ := site.Load(s.InvPath)
-		topology := site.TopologyHubSpoke
-		if inv != nil {
-			topology = inv.Topology
-		}
-		s.renderSettingsWithControlError(w, r, topology, "", s.reporterView(""),
+		s.renderSettingsWithControlError(w, r, s.reporterView(""),
 			"The control key is configured by DIY_ORCHESTRATOR_CONTROL_KEY.")
 		return
 	}
@@ -1475,11 +1416,6 @@ func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
-		return
-	}
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	var opErr error
@@ -1493,7 +1429,7 @@ func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if opErr != nil {
-		s.renderSettingsWithControlError(w, r, inv.Topology, "", s.reporterView(""), opErr.Error())
+		s.renderSettingsWithControlError(w, r, s.reporterView(""), opErr.Error())
 		return
 	}
 	http.Redirect(w, r, "/settings", http.StatusFound)

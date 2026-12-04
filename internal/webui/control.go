@@ -25,7 +25,6 @@ func (s *Server) ControlCapabilities() []string {
 		"site.config",
 		"site.delete",
 		"routes.set_enabled",
-		"settings.set_topology",
 		"endpoint.set",
 	}
 	if s.PinCert != nil {
@@ -53,8 +52,6 @@ func (s *Server) ExecuteControl(ctx context.Context, action string, params map[s
 		return s.controlDeleteSite(ctx, params)
 	case "routes.set_enabled":
 		return s.controlSetRoutes(ctx, params)
-	case "settings.set_topology":
-		return s.controlSetTopology(ctx, params)
 	case "endpoint.set":
 		return s.controlSetEndpoint(params)
 	case "cert.pin":
@@ -354,30 +351,6 @@ func (s *Server) controlSetRoutes(ctx context.Context, params map[string]any) (a
 		return nil, syncErr
 	}
 	return map[string]any{"site_id": id, "peer_id": peer, "enabled": enabled, "synced": true}, nil
-}
-
-func (s *Server) controlSetTopology(ctx context.Context, params map[string]any) (any, error) {
-	raw, err := stringParam(params, "topology")
-	if err != nil {
-		return nil, err
-	}
-	topology := site.Topology(raw)
-	if topology != site.TopologyHubSpoke && topology != site.TopologyMesh {
-		return nil, fmt.Errorf("control: unknown topology %q", raw)
-	}
-	if !topology.Implemented() {
-		return nil, fmt.Errorf("control: topology %q is not implemented", raw)
-	}
-	inv, err := site.Update(s.InvPath, func(inv *site.Inventory) error {
-		inv.Topology = topology
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.syncAllSpokes(ctx, inv)
-	s.reapplyHubWG(ctx, inv)
-	return map[string]any{"topology": string(topology)}, nil
 }
 
 func (s *Server) controlSetEndpoint(params map[string]any) (any, error) {

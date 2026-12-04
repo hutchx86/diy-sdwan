@@ -2,36 +2,8 @@
 <div class="page-head">
   <div>
     <h1>Settings</h1>
-    <div class="sub">Topology, orchestrator reporting and inventory backups.</div>
+    <div class="sub">Orchestrator reporting, control and inventory backups.</div>
   </div>
-</div>
-
-<div class="settings-grid">
-  <section class="panel">
-    <div class="panel-head"><h2>Topology</h2><span class="right">{{.Topology}}</span></div>
-    {{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
-    <form method="post" action="/settings"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-      <div class="field">
-        <label for="topology">Mode</label>
-        <select id="topology" name="topology">
-          <option value="hub-and-spoke" {{if eq .Topology "hub-and-spoke"}}selected{{end}}>hub-and-spoke</option>
-        </select>
-        <p class="hint"><strong>hub-and-spoke</strong> is the only supported topology: every spoke tunnels into one hub, so spokes need no public IP or port forwarding.</p>
-      </div>
-      <div class="actions"><button type="submit" class="primary">Save topology</button></div>
-    </form>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head"><h2>Appearance</h2><span class="right">accent</span></div>
-    <p class="hint">The layout matches the diy-port and diy-key consoles. The accent is per browser.</p>
-    <form method="post" action="/theme" class="accent-picker">
-      <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-      <input type="hidden" name="return" value="{{.CurrentPath}}">
-      {{$cur := .Accent}}
-      {{range .AccentOptions}}<button type="submit" name="accent" value="{{.}}" class="chip chip-{{.}}{{if eq . $cur}} selected{{end}}" title="Use the {{.}} accent" aria-label="{{.}} accent"></button>{{end}}
-    </form>
-  </section>
 </div>
 
 {{with .Reporter}}
@@ -108,5 +80,16 @@
     <a class="btn" href="/import">Import bundle</a>
   </div>
   <p class="hint" style="margin-top:12px">Same format as <code>sdwand backup</code>, <code>export</code>, <code>import</code>, and <code>restore</code> on the command line; a file from either works with the other.</p>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Appearance</h2><span class="right">accent</span></div>
+  <p class="hint">The layout matches the diy-port and diy-key consoles. The accent is per browser.</p>
+  <form method="post" action="/theme" class="accent-picker">
+    <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    <input type="hidden" name="return" value="{{.CurrentPath}}">
+    {{$cur := .Accent}}
+    {{range .AccentOptions}}<button type="submit" name="accent" value="{{.}}" class="chip chip-{{.}}{{if eq . $cur}} selected{{end}}" title="Use the {{.}} accent" aria-label="{{.}} accent"></button>{{end}}
+  </form>
 </section>
 {{end}}

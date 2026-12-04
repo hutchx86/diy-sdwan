@@ -1779,86 +1779,19 @@ func TestWGConf_ShowsErrorWhenHubIncomplete(t *testing.T) {
 	}
 }
 
-func TestSettings_DefaultsToInventoryTopology(t *testing.T) {
-	inv := hubSpokeInventory() // topology: hub-and-spoke
-	srv, _ := newTestServer(t, inv, nil)
+func TestSettings_NoTopologySelector(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 
 	rec := httptest.NewRecorder()
 	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/settings", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), `value="hub-and-spoke" selected`) {
-		t.Errorf("expected hub-and-spoke to be pre-selected; got:\n%s", rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "mesh") {
-		t.Errorf("mesh must not be offered in the topology selector; got:\n%s", rec.Body.String())
-	}
-}
-
-func TestSettings_UpdatesTopology(t *testing.T) {
-	srv, path := newTestServer(t, &site.Inventory{Topology: site.TopologyMesh, OverlayCIDR: site.DefaultOverlayCIDR}, nil)
-
-	form := url.Values{"topology": {"hub-and-spoke"}}
-	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302; body: %s", rec.Code, rec.Body.String())
-	}
-	inv, err := site.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if inv.Topology != site.TopologyHubSpoke {
-		t.Errorf("Topology = %q, want hub-and-spoke", inv.Topology)
-	}
-}
-
-func TestSettings_RejectsUnknownTopology(t *testing.T) {
-	srv, path := newTestServer(t, &site.Inventory{Topology: site.TopologyMesh, OverlayCIDR: site.DefaultOverlayCIDR}, nil)
-
-	form := url.Values{"topology": {"star-shaped"}}
-	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (re-rendered with error)", rec.Code)
-	}
-	inv, err := site.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if inv.Topology != site.TopologyMesh {
-		t.Errorf("Topology = %q, an invalid submission must not change it", inv.Topology)
-	}
-}
-
-func TestSettings_RejectsUnimplementedMeshTopology(t *testing.T) {
-	srv, path := newTestServer(t, hubSpokeInventory(), nil) // topology: hub-and-spoke
-
-	form := url.Values{"topology": {"mesh"}}
-	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (re-rendered with an error, not saved)", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "implemented yet") {
-		t.Errorf("expected a 'not implemented' error; got:\n%s", rec.Body.String())
-	}
-	inv, err := site.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if inv.Topology != site.TopologyHubSpoke {
-		t.Errorf("Topology = %q, rejecting mesh must leave the inventory unchanged", inv.Topology)
+	body := rec.Body.String()
+	for _, unwanted := range []string{`id="topology"`, "Save topology", "mesh"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("settings page still contains %q; got:\n%s", unwanted, body)
+		}
 	}
 }
 

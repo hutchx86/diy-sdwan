@@ -13,11 +13,14 @@ func TestControlCapabilities(t *testing.T) {
 	caps := strings.Join(srv.ControlCapabilities(), " ")
 	for _, want := range []string{
 		"site.create", "site.update", "site.sync", "site.config", "site.delete",
-		"routes.set_enabled", "settings.set_topology", "endpoint.set",
+		"routes.set_enabled", "endpoint.set",
 	} {
 		if !strings.Contains(caps, want) {
 			t.Errorf("capabilities are missing %q: %s", want, caps)
 		}
+	}
+	if strings.Contains(caps, "settings.set_topology") {
+		t.Errorf("settings.set_topology should no longer be advertised: %s", caps)
 	}
 	if strings.Contains(caps, "cert.pin") {
 		t.Error("cert.pin should not be advertised without a PinCert function")
