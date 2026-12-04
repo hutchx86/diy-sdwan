@@ -15,6 +15,7 @@ import (
 	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/hoststats"
+	"github.com/hutchx86/diy-sdwan/internal/hubfw"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
 	"github.com/hutchx86/diy-sdwan/internal/reporter"
 	"github.com/hutchx86/diy-sdwan/internal/site"
@@ -44,11 +45,52 @@ type wgStatsConfig struct {
 // routes on a timer, and (if web.Addr is set) serves the management/
 // statistics web UI, until asked to stop. This is the entry point systemd
 // and the Docker image both run, see packaging/.
+// startHubForwarding reconciles the hub's iptables enforcement on startup and
+// every 15 seconds, so exposure and disabled-peer changes apply promptly.
+func startHubForwarding(ctx context.Context, invPath, iface string) {
+	fw := hubfw.Reconciler{Iface: iface}
+	apply := func(logResult bool) {
+		inv, err := site.Load(invPath)
+		if err != nil {
+			log.Printf("sdwand: hub forwarding: loading inventory: %v", err)
+			return
+		}
+		rules, err := hubfw.Desired(inv)
+		if err != nil {
+			log.Printf("sdwand: hub forwarding: %v", err)
+			return
+		}
+		if err := fw.Apply(ctx, rules); err != nil {
+			log.Printf("sdwand: hub forwarding: %v", err)
+			return
+		}
+		if logResult {
+			log.Printf("sdwand: hub forwarding enforced (%d drop rules)", len(rules))
+		}
+	}
+	apply(true)
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				apply(false)
+			}
+		}
+	}()
+}
+
 func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch endpointWatchConfig, wgStats wgStatsConfig, hubWG hubWGConfig) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	started := time.Now()
 	hostStats := hoststats.NewCollector()
+	if hubWG.Enforce {
+		startHubForwarding(ctx, invPath, hubWG.Iface)
+	}
 
 	repCfg, repEnvSet, err := reporter.ConfigFromEnv()
 	if err != nil {

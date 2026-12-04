@@ -88,9 +88,11 @@ each console's API.
 - **Firewall sync**: ensures the tunnel-to-LAN allow policy each zone pair
   needs; the stock zone matrix already allows the other direction.
 - **Per-pair reachability policy**: restrict which sites may reach which
-  subnets, enforced by withholding routes.
+  subnets. Routes are withheld on the spokes; `-enforce-hub-forwarding` also
+  drops disallowed flows at the hub.
 - **Manual route disable**: pause the routes to one peer from a site's
-  settings without deleting them, raising an alarm on the overview.
+  settings without deleting them, raising an alarm on the overview. With
+  `-enforce-hub-forwarding` the hub drops those flows too.
 - **Subnet-conflict detection**: pauses a site's managed routes and policies
   rather than pushing ambiguous ranges.
 - **Web UI**: server-rendered dashboard, topology star view, per-site detail,
@@ -160,6 +162,26 @@ OIDC accepts any account the issuer authenticates for the client ID unless
 `-oidc-allowed-subjects` or `-oidc-allowed-emails` is set (comma-separated).
 Restrict the IdP application to the intended user or group as well.
 
+### Traffic enforcement at the hub
+
+The imported spoke WireGuard configs use `AllowedIPs` for the overlay plus
+`10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`. That gives every spoke a
+path to every private destination, so withholding or disabling a static route
+alone does not stop traffic. `-enforce-hub-forwarding` makes the hub enforce
+exposure and disabled peers for real: it maintains a dedicated `SDWAN_FWD`
+iptables chain, hooked first from `FORWARD`, and drops forwarded
+`wg0`-to-`wg0` packets by source site LAN/overlay and destination subnet. It
+is applied at startup and reconciled every 15 seconds.
+
+The flag is off by default because it edits the hub firewall and needs root and
+iptables. Rollback on the hub:
+
+```
+iptables -D FORWARD -j SDWAN_FWD
+iptables -F SDWAN_FWD
+iptables -X SDWAN_FWD
+```
+
 ### Orchestrator reporting (optional)
 
 `sdwand serve` can post a `diy.info/v1` monitoring report to a diy-orchestrator
@@ -210,6 +232,9 @@ log.
 
 - **Known:** only **hub-and-spoke** topology is implemented; full mesh is
   modeled but cannot generate WireGuard configs yet.
+- **Known:** without `-enforce-hub-forwarding`, exposure and manual route
+  disable only change the static routes. The imported `AllowedIPs` still
+  routes private traffic into the tunnel, so a disabled route may not block.
 - **Known:** a spoke's WireGuard *client* tunnel cannot be created or changed
   over any API, so its `.conf` import is always a manual, one-time step.
 - **Known:** live tunnel counters are read from the hub only, because no API
