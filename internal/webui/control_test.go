@@ -45,6 +45,71 @@ func TestControlSetEndpoint(t *testing.T) {
 	}
 }
 
+func TestControlCreateSiteExposureAndCert(t *testing.T) {
+	srv, path := newTestServer(t, hubSpokeInventory(), nil)
+	_, err := srv.ExecuteControl(context.Background(), "site.create", map[string]any{
+		"id": "site-c", "name": "Site C", "role": "spoke",
+		"console_addr": "192.0.2.10", "api_key": "key",
+		"lan_subnets":      []any{"192.0.2.0/24"},
+		"console_cert_url": "https://console.example/cert.pem",
+		"exposure":         "restricted",
+		"exposure_peers":   []any{"site-a"},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteControl: %v", err)
+	}
+	inv, err := site.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := inv.Find("site-c")
+	if created == nil {
+		t.Fatal("site-c was not created")
+	}
+	if created.ConsoleCertURL != "https://console.example/cert.pem" {
+		t.Errorf("cert url = %q", created.ConsoleCertURL)
+	}
+	if created.Exposure == nil || len(created.Exposure.Egress) != 1 ||
+		created.Exposure.Egress[0].SiteID != "site-a" || !created.Exposure.Egress[0].AllSubnets {
+		t.Fatalf("exposure = %+v", created.Exposure)
+	}
+}
+
+func TestControlCreateSiteRejectsFritz(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	_, err := srv.ExecuteControl(context.Background(), "site.create", map[string]any{
+		"id": "fritz", "name": "Fritz", "role": "spoke", "kind": "fritzbox",
+		"console_addr": "192.0.2.10", "api_key": "key",
+		"lan_subnets": []any{"192.0.2.0/24"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not yet implemented") {
+		t.Fatalf("fritz create error = %v", err)
+	}
+}
+
+func TestControlUpdateExposureAndCert(t *testing.T) {
+	srv, path := newTestServer(t, hubSpokeInventory(), nil)
+	_, err := srv.ExecuteControl(context.Background(), "site.update", map[string]any{
+		"site_id":          "site-a",
+		"console_cert_url": "https://console.example/new.pem",
+		"exposure":         "open",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteControl: %v", err)
+	}
+	inv, err := site.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := inv.Find("site-a")
+	if updated.ConsoleCertURL != "https://console.example/new.pem" {
+		t.Errorf("cert url = %q", updated.ConsoleCertURL)
+	}
+	if updated.Exposure == nil || !updated.Exposure.EgressAll || !updated.Exposure.IngressAll {
+		t.Fatalf("exposure = %+v", updated.Exposure)
+	}
+}
+
 func TestControlSiteConfig(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	res, err := srv.ExecuteControl(context.Background(), "site.config", map[string]any{"site_id": "site-a"})

@@ -36,7 +36,14 @@ func testInput(now time.Time) Input {
 				},
 				{
 					ID: "site-a", Name: "Site A", Role: site.RoleSpoke,
-					WireGuard: site.WireGuardConfig{PublicKey: "site-a-pub"},
+					WireGuard:      site.WireGuardConfig{PublicKey: "site-a-pub", AdvertisedEndpoint: "site-a.example:51820"},
+					LANSubnets:     []string{"192.0.2.0/24"},
+					DisabledPeers:  []string{"site-b"},
+					ConsoleCertURL: "https://console.example/cert.pem",
+					Exposure: &site.Exposure{
+						Egress:  []site.PeerExposure{{SiteID: "site-b", AllSubnets: true}},
+						Ingress: []site.PeerExposure{{SiteID: "site-b", AllSubnets: true}},
+					},
 				},
 				{
 					ID: "site-b", Name: "Site B", Role: site.RoleSpoke,
@@ -149,6 +156,22 @@ func TestBuild_ReportShape(t *testing.T) {
 	}
 	if got := mustState(t, siteA.States, "sync").Value; got != "ok" {
 		t.Errorf("site-a sync = %v", got)
+	}
+	if got := mustState(t, siteA.States, "lan_subnets").Value; got != "192.0.2.0/24" {
+		t.Errorf("site-a lan_subnets = %v", got)
+	}
+	disabled := mustState(t, siteA.States, "disabled_peers")
+	if disabled.Value != "site-b" || disabled.Severity != "warn" {
+		t.Errorf("site-a disabled_peers = %+v", disabled)
+	}
+	if got := mustState(t, siteA.States, "exposure").Value; got != "restricted" {
+		t.Errorf("site-a exposure = %v", got)
+	}
+	if got := mustState(t, siteA.States, "console_cert_url").Value; got != "https://console.example/cert.pem" {
+		t.Errorf("site-a console_cert_url = %v", got)
+	}
+	if got := mustState(t, siteA.States, "endpoint").Value; got != "site-a.example:51820" {
+		t.Errorf("site-a endpoint = %v", got)
 	}
 	siteB := mustEntity(t, r.Entities, "site-b")
 	if siteB.Health != "error" {

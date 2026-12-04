@@ -74,14 +74,10 @@ func (s *Server) controlCreateSite(ctx context.Context, params map[string]any) (
 	if err != nil {
 		return nil, err
 	}
-	kind := site.KindUniFi
 	if v, ok, err := optionalStringParam(params, "kind"); err != nil {
 		return nil, err
-	} else if ok && v != "" {
-		kind = site.Kind(v)
-	}
-	if kind != site.KindUniFi && kind != site.KindFritzbox {
-		return nil, fmt.Errorf("control: unknown site kind %q", kind)
+	} else if ok && v != "" && site.Kind(v) != site.KindUniFi {
+		return nil, fmt.Errorf("control: FRITZ!Box sites are not yet implemented in the orchestrator")
 	}
 	subnets, _, err := optionalStringSliceParam(params, "lan_subnets")
 	if err != nil {
@@ -89,26 +85,20 @@ func (s *Server) controlCreateSite(ctx context.Context, params map[string]any) (
 	}
 
 	inv, err := site.Update(s.InvPath, func(inv *site.Inventory) error {
-		if kind == site.KindFritzbox {
-			if _, err := inv.AddFritzbox(id, name, "", subnets); err != nil {
-				return err
-			}
-		} else {
-			consoleAddr, err := stringParam(params, "console_addr")
-			if err != nil {
-				return err
-			}
-			apiKey, err := stringParam(params, "api_key")
-			if err != nil {
-				return err
-			}
-			roleRaw, err := stringParam(params, "role")
-			if err != nil {
-				return err
-			}
-			if _, err := inv.AddSite(id, name, consoleAddr, apiKey, subnets, site.Role(roleRaw)); err != nil {
-				return err
-			}
+		consoleAddr, err := stringParam(params, "console_addr")
+		if err != nil {
+			return err
+		}
+		apiKey, err := stringParam(params, "api_key")
+		if err != nil {
+			return err
+		}
+		roleRaw, err := stringParam(params, "role")
+		if err != nil {
+			return err
+		}
+		if _, err := inv.AddSite(id, name, consoleAddr, apiKey, subnets, site.Role(roleRaw)); err != nil {
+			return err
 		}
 		target := inv.Find(id)
 		if target == nil {
@@ -128,6 +118,22 @@ func (s *Server) controlCreateSite(ctx context.Context, params map[string]any) (
 			return err
 		} else if ok {
 			target.WireGuard.ListenPort = v
+		}
+		if v, ok, err := optionalStringParam(params, "console_cert_url"); err != nil {
+			return err
+		} else if ok {
+			if err := inv.SetConsoleCertURL(id, v); err != nil {
+				return err
+			}
+		}
+		exp, setExp, err := exposureFromParams(params)
+		if err != nil {
+			return err
+		}
+		if setExp {
+			if err := inv.SetExposure(id, exp); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -190,6 +196,22 @@ func (s *Server) controlUpdateSite(ctx context.Context, params map[string]any) (
 		}
 		if ok && len(subnets) > 0 {
 			if err := inv.SetLANSubnets(id, subnets); err != nil {
+				return err
+			}
+		}
+		if v, ok, err := optionalStringParam(params, "console_cert_url"); err != nil {
+			return err
+		} else if ok {
+			if err := inv.SetConsoleCertURL(id, v); err != nil {
+				return err
+			}
+		}
+		exp, setExp, err := exposureFromParams(params)
+		if err != nil {
+			return err
+		}
+		if setExp {
+			if err := inv.SetExposure(id, exp); err != nil {
 				return err
 			}
 		}
@@ -437,6 +459,62 @@ func (s *Server) controlApplyHub(ctx context.Context) (any, error) {
 	return map[string]any{"applied": applied}, nil
 }
 
+// exposureFromParams builds the symmetric exposure policy the orchestrator
+// form exposes. "unchanged" (or an absent field) leaves the site as it is.
+func exposureFromParams(params map[string]any) (*site.Exposure, bool, error) {
+	raw, ok, err := optionalStringParam(params, "exposure")
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok || raw == "" || raw == "unchanged" {
+		return nil, false, nil
+	}
+	switch raw {
+	case "open":
+		return &site.Exposure{EgressAll: true, IngressAll: true}, true, nil
+	case "restricted":
+		peers, _, err := optionalStringSliceParam(params, "exposure_peers")
+		if err != nil {
+			return nil, false, err
+		}
+		if len(peers) == 0 {
+			return nil, false, fmt.Errorf("control: exposure_peers is required for restricted exposure")
+		}
+		egressLimited, _, err := optionalBoolParam(params, "exposure_egress_limited")
+		if err != nil {
+			return nil, false, err
+		}
+		ingressLimited, _, err := optionalBoolParam(params, "exposure_ingress_limited")
+		if err != nil {
+			return nil, false, err
+		}
+		egressSubnets, _, err := optionalStringSliceParam(params, "exposure_egress_subnets")
+		if err != nil {
+			return nil, false, err
+		}
+		ingressSubnets, _, err := optionalStringSliceParam(params, "exposure_ingress_subnets")
+		if err != nil {
+			return nil, false, err
+		}
+		e := &site.Exposure{}
+		for _, peer := range peers {
+			egress := site.PeerExposure{SiteID: peer, AllSubnets: !egressLimited}
+			if egressLimited {
+				egress.Subnets = egressSubnets
+			}
+			ingress := site.PeerExposure{SiteID: peer, AllSubnets: !ingressLimited}
+			if ingressLimited {
+				ingress.Subnets = ingressSubnets
+			}
+			e.Egress = append(e.Egress, egress)
+			e.Ingress = append(e.Ingress, ingress)
+		}
+		return e, true, nil
+	default:
+		return nil, false, fmt.Errorf("control: unknown exposure %q", raw)
+	}
+}
+
 func stringParam(params map[string]any, name string) (string, error) {
 	v, ok := params[name]
 	if !ok {
@@ -466,6 +544,25 @@ func boolParam(params map[string]any, name string) (bool, error) {
 		}
 	}
 	return false, fmt.Errorf("control: %s must be true or false", name)
+}
+
+func optionalBoolParam(params map[string]any, name string) (bool, bool, error) {
+	v, ok := params[name]
+	if !ok {
+		return false, false, nil
+	}
+	switch b := v.(type) {
+	case bool:
+		return b, true, nil
+	case string:
+		switch strings.ToLower(strings.TrimSpace(b)) {
+		case "true", "1", "on", "yes":
+			return true, true, nil
+		case "false", "0", "off", "no":
+			return false, true, nil
+		}
+	}
+	return false, true, fmt.Errorf("control: %s must be true or false", name)
 }
 
 func optionalStringParam(params map[string]any, name string) (string, bool, error) {

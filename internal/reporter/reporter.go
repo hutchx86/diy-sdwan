@@ -606,6 +606,13 @@ func siteKind(s site.Site) string {
 	return "unifi"
 }
 
+func exposureSummary(e *site.Exposure) string {
+	if e == nil || (e.EgressAll && e.IngressAll) {
+		return "open"
+	}
+	return "restricted"
+}
+
 func syncable(s site.Site) bool {
 	return s.Role != site.RoleHub && !s.IsFritzbox()
 }
@@ -724,11 +731,28 @@ func siteEntity(in Input, s site.Site, peers map[string]wgstats.PeerStats, now t
 		Name:   displayName(s),
 		Health: siteHealth(s, rec, hasRec, in, peers, now),
 	}
+	disabledSeverity := "info"
+	if len(s.DisabledPeers) > 0 {
+		disabledSeverity = "warn"
+	}
 	e.States = append(e.States,
 		State{Key: "role", Label: "Role", Value: string(s.Role), Severity: "info"},
 		State{Key: "type", Label: "Type", Value: siteKind(s), Severity: "info"},
 		syncState(s, rec, hasRec),
+		State{Key: "lan_subnets", Label: "LAN subnets", Value: strings.Join(s.LANSubnets, ", "), Severity: "info"},
+		State{Key: "disabled_peers", Label: "Disabled peers", Value: strings.Join(s.DisabledPeers, ", "), Severity: disabledSeverity},
+		State{Key: "exposure", Label: "Exposure", Value: exposureSummary(s.Exposure), Severity: "info"},
 	)
+	if s.ConsoleCertURL != "" {
+		e.States = append(e.States, State{
+			Key: "console_cert_url", Label: "Console certificate URL", Value: s.ConsoleCertURL, Severity: "info",
+		})
+	}
+	if s.WireGuard.AdvertisedEndpoint != "" {
+		e.States = append(e.States, State{
+			Key: "endpoint", Label: "Endpoint", Value: s.WireGuard.AdvertisedEndpoint, Severity: "info",
+		})
+	}
 	if cert := in.CertStatus[s.ID]; cert != "" {
 		severity := "info"
 		switch cert {
