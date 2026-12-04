@@ -41,6 +41,15 @@ PrivateTmp=true
 # because wg-quick requires uid 0, and ReadWritePaths=/etc/wireguard
 # /etc/sysctl.d. -wg-live-stats only needs AmbientCapabilities=CAP_NET_ADMIN.
 #
+# -enforce-hub-forwarding is also hub-only and needs root (or a working
+# CAP_NET_ADMIN setup) to program iptables. As User=sdwand it fails with
+# permission denied and enforces nothing, loudly in the log every 2 seconds.
+# If you remove the flag, clear the chains it left behind:
+#   iptables -D FORWARD -j SDWAN_FWD
+#   iptables -F SDWAN_FWD && iptables -X SDWAN_FWD
+#   iptables -F SDWAN_FWD_A && iptables -X SDWAN_FWD_A
+#   iptables -F SDWAN_FWD_B && iptables -X SDWAN_FWD_B
+#
 # Stock consoles use a self-signed certificate. Pin each one with
 # `sdwand pin-site <site-id>` or pass -console-ca-file; avoid
 # -insecure-console-tls outside a path you already trust.

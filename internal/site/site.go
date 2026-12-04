@@ -154,6 +154,23 @@ func (s Site) IsFritzbox() bool { return s.Kind == KindFritzbox }
 // zero Kind of an inventory written before the field existed.
 func (s Site) IsUniFi() bool { return !s.IsFritzbox() }
 
+// ConsoleManagementIP returns the console's management IPv4 address from
+// ConsoleAddr (host or host:port), or "" for a hostname or IPv6 address.
+// wgconf adds it explicitly to the peer's AllowedIPs, so address sets that
+// must mirror WireGuard's routing, such as the hub firewall, have to use the
+// same extraction.
+func (s Site) ConsoleManagementIP() string {
+	host := s.ConsoleAddr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil {
+		return ""
+	}
+	return host
+}
+
 // PeerDisabled reports whether routes from s to peerID are administratively
 // disabled (see Site.DisabledPeers).
 func (s Site) PeerDisabled(peerID string) bool {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -46,10 +47,15 @@ type wgStatsConfig struct {
 // statistics web UI, until asked to stop. This is the entry point systemd
 // and the Docker image both run, see packaging/.
 // startHubForwarding reconciles the hub's iptables enforcement on startup and
-// every 15 seconds, so exposure and disabled-peer changes apply promptly.
+// every 2 seconds, so exposure and disabled-peer changes apply promptly. It
+// only touches the chains when the computed rule set actually changes:
+// replacing rules is the only moment the kernel sees a transition, and the
+// Reconciler keeps the previous set live until the new one is complete.
 func startHubForwarding(ctx context.Context, invPath, iface string) {
 	fw := hubfw.Reconciler{Iface: iface}
-	apply := func(logResult bool) {
+	var last []hubfw.Rule
+	appliedOnce := false
+	apply := func() {
 		inv, err := site.Load(invPath)
 		if err != nil {
 			log.Printf("sdwand: hub forwarding: loading inventory: %v", err)
@@ -60,24 +66,29 @@ func startHubForwarding(ctx context.Context, invPath, iface string) {
 			log.Printf("sdwand: hub forwarding: %v", err)
 			return
 		}
+		// Always reconcile once: an empty rule set is a real state that must
+		// clear a chain left over from a previous run, not "nothing changed".
+		if appliedOnce && slices.Equal(rules, last) {
+			return
+		}
 		if err := fw.Apply(ctx, rules); err != nil {
 			log.Printf("sdwand: hub forwarding: %v", err)
 			return
 		}
-		if logResult {
-			log.Printf("sdwand: hub forwarding enforced (%d drop rules)", len(rules))
-		}
+		last = rules
+		appliedOnce = true
+		log.Printf("sdwand: hub forwarding enforced (%d drop rules)", len(rules))
 	}
-	apply(true)
+	apply()
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				apply(false)
+				apply()
 			}
 		}
 	}()

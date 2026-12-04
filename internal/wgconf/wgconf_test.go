@@ -218,8 +218,8 @@ func TestConsoleManagementIP(t *testing.T) {
 		"console.example.com:443": "",
 	}
 	for in, want := range cases {
-		if got := consoleManagementIP(in); got != want {
-			t.Errorf("consoleManagementIP(%q) = %q, want %q", in, got, want)
+		if got := (site.Site{ConsoleAddr: in}).ConsoleManagementIP(); got != want {
+			t.Errorf("ConsoleManagementIP(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

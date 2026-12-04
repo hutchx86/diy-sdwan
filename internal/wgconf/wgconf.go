@@ -63,7 +63,7 @@ func SpokeConfig(inv *site.Inventory, spoke site.Site) (string, error) {
 	// The console's own management IP is added explicitly. UniFi derives its
 	// system routes from AllowedIPs and does not expose the management service
 	// through a broader covering CIDR alone.
-	if consoleIP := consoleManagementIP(spoke.ConsoleAddr); consoleIP != "" {
+	if consoleIP := spoke.ConsoleManagementIP(); consoleIP != "" {
 		allowed = append(allowed, consoleIP+"/32")
 	}
 
@@ -270,7 +270,7 @@ func HubConfig(inv *site.Inventory, hub site.Site) (string, error) {
 			// own explicit AllowedIPs entry, even though the subnet already
 			// listed it). Redundant at the plain-IP-routing level, required
 			// in practice for this console's API to actually answer.
-			if consoleIP := consoleManagementIP(sp.ConsoleAddr); consoleIP != "" {
+			if consoleIP := sp.ConsoleManagementIP(); consoleIP != "" {
 				allowed = append(allowed, consoleIP+"/32")
 			}
 		}
@@ -290,20 +290,4 @@ func displayName(s site.Site) string {
 		return s.Name
 	}
 	return s.ID
-}
-
-// consoleManagementIP extracts a bare IP from a site's ConsoleAddr (which
-// may be "host" or "host:port", see site.Site's doc comment), or ""
-// if it isn't an IP at all (a hostname), AllowedIPs entries must be
-// CIDRs, so a hostname has nothing useful to contribute here.
-func consoleManagementIP(consoleAddr string) string {
-	host := consoleAddr
-	if h, _, err := net.SplitHostPort(consoleAddr); err == nil {
-		host = h
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || ip.To4() == nil {
-		return "" // hostname, or IPv6, AllowedIPs here is IPv4-only
-	}
-	return host
 }

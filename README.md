@@ -168,18 +168,27 @@ The imported spoke WireGuard configs use `AllowedIPs` for the overlay plus
 `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`. That gives every spoke a
 path to every private destination, so withholding or disabling a static route
 alone does not stop traffic. `-enforce-hub-forwarding` makes the hub enforce
-exposure and disabled peers for real: it maintains a dedicated `SDWAN_FWD`
-iptables chain, hooked first from `FORWARD`, and drops forwarded
-`wg0`-to-`wg0` packets by source site LAN/overlay and destination subnet. It
-is applied at startup and reconciled every 15 seconds.
+exposure and disabled peers for real: a `SDWAN_FWD` dispatcher is hooked first
+from `FORWARD` and points at one of two shadow chains containing the drops.
+Forwarded `wg0`-to-`wg0` packets are dropped by source and destination site
+address: declared LAN subnets, the overlay `/32`, and a console management IP
+that sits outside those subnets. The hub itself is never a source or
+destination, so spoke-to-hub traffic is untouched. Updates populate the idle
+shadow chain first and then replace the dispatcher jump, so an apply failure or
+an update never leaves an empty chain enforcing. It is applied at startup and
+reconciled every 2 seconds, only rewriting the chains when the rule set
+changes.
 
-The flag is off by default because it edits the hub firewall and needs root and
-iptables. Rollback on the hub:
+The flag is off by default because it edits the hub firewall and needs root (or
+`CAP_NET_ADMIN`) and iptables. It does not itself enable IPv4 forwarding; pair
+it with `-manage-hub-wg` or set `net.ipv4.ip_forward=1` yourself. Rollback on
+the hub:
 
 ```
 iptables -D FORWARD -j SDWAN_FWD
-iptables -F SDWAN_FWD
-iptables -X SDWAN_FWD
+iptables -F SDWAN_FWD && iptables -X SDWAN_FWD
+iptables -F SDWAN_FWD_A && iptables -X SDWAN_FWD_A
+iptables -F SDWAN_FWD_B && iptables -X SDWAN_FWD_B
 ```
 
 ### Orchestrator reporting (optional)
