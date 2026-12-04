@@ -747,6 +747,85 @@ func TestWGConf_HubHasNoToggleButton(t *testing.T) {
 	}
 }
 
+func TestSiteDetail_HubShowsOnlyHubSettings(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/hub/wgconf", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Advertised endpoint", `name="endpoint"`, "WireGuard server config", "Hub setup",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("hub page missing %q; got:\n%s", want, body)
+		}
+	}
+	// None of these do anything for the hub: it is never synced over the API,
+	// its exposure policy is unused, and routesync returns no reachable set.
+	for _, unwanted := range []string{
+		"Sync now", "Console address", "Console certificate", "Public certificate URL",
+		"Site reachability", "Reachable through this tunnel", "never synced",
+	} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("hub page should not show %q; got:\n%s", unwanted, body)
+		}
+	}
+}
+
+func TestUpdateSite_PersistsHubEndpoint(t *testing.T) {
+	srv, path := newTestServer(t, hubSpokeInventory(), nil)
+	form := url.Values{
+		"lanCIDR":  {"10.9.0.0/24"},
+		"endpoint": {"hub.example.net:51821"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/sites/hub/edit", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302; body: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/sites/hub/wgconf" {
+		t.Errorf("Location = %q, want /sites/hub/wgconf", got)
+	}
+
+	inv, err := site.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := inv.Find("hub").WireGuard.AdvertisedEndpoint; got != "hub.example.net:51821" {
+		t.Errorf("AdvertisedEndpoint = %q, want the submitted endpoint", got)
+	}
+}
+
+func TestUpdateSite_RejectsInvalidHubEndpoint(t *testing.T) {
+	srv, path := newTestServer(t, hubSpokeInventory(), nil)
+	form := url.Values{
+		"lanCIDR":  {"10.9.0.0/24"},
+		"endpoint": {"not-a-host-port"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/sites/hub/edit", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (re-rendered page with error)", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "advertised endpoint must be host:port") {
+		t.Errorf("expected an endpoint error in the response body; got:\n%s", body)
+	}
+
+	inv, err := site.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := inv.Find("hub").WireGuard.AdvertisedEndpoint; got != "vpn.example.com:51820" {
+		t.Errorf("AdvertisedEndpoint = %q, want the original left untouched after a rejected update", got)
+	}
+}
+
 func TestSetTheme_SetsCookieAndRedirects(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	form := url.Values{"accent": {"pink"}, "return": {"/sites"}}

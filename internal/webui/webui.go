@@ -15,6 +15,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -643,6 +644,27 @@ func (s *Server) handleEditSiteForm(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/sites/"+r.PathValue("id")+"/wgconf", http.StatusFound)
 }
 
+// validateAdvertisedEndpoint checks the hub's public host:port before it is
+// stored. An empty value is allowed (it clears the endpoint); wgconf will
+// then report that spokes cannot be generated until it is set again.
+func validateAdvertisedEndpoint(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	host, portStr, err := net.SplitHostPort(raw)
+	if err != nil {
+		return fmt.Errorf("advertised endpoint must be host:port: %v", err)
+	}
+	if strings.TrimSpace(host) == "" {
+		return fmt.Errorf("advertised endpoint must include a host")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
+	}
+	return nil
+}
+
 // handleUpdateSite saves a site's edited LAN subnets and exposure policy,
 // then re-syncs routes for every non-hub site in the inventory, not just
 // this one, every spoke's desired routes are computed from every *other*
@@ -664,6 +686,7 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 
 	certURL := r.FormValue("consoleCertURL")
 	lanAddress := r.FormValue("lanAddress")
+	endpoint := strings.TrimSpace(r.FormValue("endpoint"))
 	inv, err := site.Update(s.InvPath, func(inv *site.Inventory) error {
 		target := inv.Find(id)
 		if target == nil {
@@ -671,6 +694,15 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := inv.SetLANSubnets(id, subnets); err != nil {
 			return err
+		}
+		// Only the hub advertises an endpoint. It is baked into every spoke's
+		// imported config, so changing it needs a manual re-import per spoke;
+		// the form says so.
+		if target.Role == site.RoleHub && r.Form.Has("endpoint") {
+			if err := validateAdvertisedEndpoint(endpoint); err != nil {
+				return err
+			}
+			target.WireGuard.AdvertisedEndpoint = endpoint
 		}
 		if target.IsFritzbox() && r.Form.Has("lanAddress") {
 			if err := inv.SetFritzboxLANAddress(id, lanAddress); err != nil {
@@ -712,6 +744,7 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		data["LANSubnets"] = subnets
 		data["ConsoleCertURL"] = certURL
 		data["LANAddress"] = lanAddress
+		data["AdvertisedEndpoint"] = endpoint
 		data["Exposure"] = exposureViewFor(vi, id, subnets, exposureFromRequest(vi, r))
 		data["FormError"] = err.Error()
 		s.render(w, r, wgconfTmpl, data)
@@ -844,6 +877,8 @@ func (s *Server) siteDetailData(r *http.Request, inv *site.Inventory, target *si
 		"LANSubnets":         target.LANSubnets,
 		"LANAddress":         fritzboxLANAddress(*target),
 		"ConsoleCertURL":     target.ConsoleCertURL,
+		"AdvertisedEndpoint": target.WireGuard.AdvertisedEndpoint,
+		"ListenPort":         target.WireGuard.ListenPort,
 		"OverlayCIDR":        overlayCIDR,
 		"PinnedCert":         target.ConsoleCertFingerprint,
 		"CertURL":            target.ConsoleCertURL,

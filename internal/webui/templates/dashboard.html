@@ -33,7 +33,11 @@
     <dt>LAN</dt><dd>{{if .LANSubnets}}<code>{{index .LANSubnets 0}}</code>{{if gt (len .LANSubnets) 1}} <a class="link" href="/sites/{{.ID}}/wgconf">Show more</a>{{end}}{{else}}<span class="muted">none</span>{{end}}</dd>
     <dt>LAN IP</dt><dd><code>{{.Fritzbox.LANAddress}}</code></dd>
     {{else}}
+    {{if eq .Role "hub"}}
+    <dt>Endpoint</dt><dd>{{if .WireGuard.AdvertisedEndpoint}}<code>{{.WireGuard.AdvertisedEndpoint}}</code>{{else}}<span class="muted">not set</span>{{end}}</dd>
+    {{else}}
     <dt>Console</dt><dd>{{.ConsoleAddr}}</dd>
+    {{end}}
     <dt>LAN</dt><dd>{{if .LANSubnets}}<code>{{index .LANSubnets 0}}</code>{{if gt (len .LANSubnets) 1}} <a class="link" href="/sites/{{.ID}}/wgconf">Show more</a>{{end}}{{else}}<span class="muted">none</span>{{end}}</dd>
     <dt>Overlay</dt><dd><code>{{.WireGuard.OverlayIP}}</code></dd>
     {{end}}
