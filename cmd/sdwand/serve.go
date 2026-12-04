@@ -179,7 +179,8 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	}
 	repMgr.Start(ctx, snapshot)
 
-	controlCfg, controlSet, err := control.ConfigFromEnv(repMgr.Status().Endpoint, repMgr.Status().CAFile)
+	controlKeyPath := filepath.Join(filepath.Dir(invPath), "control.json")
+	controlCfg, controlSet, err := control.ConfigFromEnvOrFile(repMgr.Status().Endpoint, repMgr.Status().CAFile, controlKeyPath)
 	if err != nil {
 		return err
 	}

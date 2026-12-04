@@ -252,8 +252,8 @@ func validateConfig(cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("parsing endpoint: %w", err)
 	}
-	if u.Scheme != "https" {
-		return errors.New("endpoint must use https")
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return errors.New("endpoint must use http or https")
 	}
 	if u.Host == "" {
 		return errors.New("endpoint must include a host")
@@ -451,9 +451,6 @@ func postOnce(ctx context.Context, client *http.Client, endpoint, key string, bo
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return postResult{}, err
-	}
-	if req.URL.Scheme != "https" {
-		return postResult{}, errors.New("refusing non-https report endpoint")
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")

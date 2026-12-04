@@ -146,11 +146,21 @@ func TestManager_CorruptFileRecovers(t *testing.T) {
 	}
 }
 
+func TestValidateConfigAllowsHTTP(t *testing.T) {
+	if err := validateConfig(Config{
+		Endpoint: "http://orchestrator.example/api/v1/report",
+		Key:      "diyo_x",
+		Interval: time.Second,
+	}); err != nil {
+		t.Fatalf("http endpoint should be accepted: %v", err)
+	}
+}
+
 func TestManager_RejectsInvalidConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reporter.json")
 	m := NewManager(path, Config{}, false, func(string, ...any) {})
-	if err := m.Update(Config{Endpoint: "http://orchestrator.example/report", Key: "diyo_x", Interval: time.Second}); err == nil {
-		t.Fatal("expected an error for an http endpoint")
+	if err := m.Update(Config{Endpoint: "ftp://orchestrator.example/report", Key: "diyo_x", Interval: time.Second}); err == nil {
+		t.Fatal("expected an error for a non-http endpoint")
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("invalid update wrote reporter.json: %v", err)

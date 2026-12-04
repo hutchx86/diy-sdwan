@@ -173,16 +173,20 @@ keeps automated provisioning authoritative. The optional
 The Settings form stores the endpoint, interval, CA and key in `reporter.json`
 next to the inventory, mode `0600`, and restarts the reporter without a daemon
 restart. The key is never shown again, never written to the inventory or a
-backup bundle, and never placed in a log or URL.
+backup bundle, and never placed in a log or URL. HTTPS is recommended; HTTP is
+accepted for local testing.
 
 ### Orchestrator control (optional)
 
-`sdwand serve` polls `GET /api/v1/commands` every 5 seconds when
-`DIY_ORCHESTRATOR_CONTROL_KEY` is set. The key is separate from the report key
-and needs the `control:execute` scope. The loop reuses the report endpoint's
-host and path prefix plus `DIY_ORCHESTRATOR_CA`, and stays off with one log
-line when the control key is unset. The report endpoint must already be
-configured; a control key with no endpoint fails startup.
+`sdwand serve` polls `GET /api/v1/commands` every 5 seconds when a control key
+is configured. The key is separate from the report key and needs the
+`control:execute` scope. Set it with `DIY_ORCHESTRATOR_CONTROL_KEY` or on the
+Settings page, which stores it in `control.json` (mode `0600`) next to the
+inventory. The environment wins. A key saved in the UI applies on the next
+restart. The loop reuses the report endpoint's host and path prefix plus
+`DIY_ORCHESTRATOR_CA`, and stays off with one log line when the control key is
+unset. The report endpoint must already be configured; the form refuses a key
+until one is saved.
 
 Supported actions: `site.create`, `site.update`, `site.sync`, `site.config`,
 `site.delete`, `routes.set_enabled`, `settings.set_topology`, `endpoint.set`,
@@ -191,9 +195,9 @@ advertises exactly this list, so the orchestrator hides anything not
 implemented. FRITZ!Box creation stays in the sdwand UI because the
 orchestrator action does not carry the site id and LAN subnets.
 
-The control key is environment-only. Put it in the unit's `EnvironmentFile`
-(mode `0600`) next to the report key and restart. The loop executes each
-command ID once, posts its result, and ignores redeliveries.
+The loop executes each command ID once, posts its result, and ignores
+redeliveries. The key is never written to the inventory, a backup bundle, or a
+log.
 
 ## Verification
 

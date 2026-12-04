@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
@@ -116,6 +117,10 @@ type Server struct {
 	// Reporter, when non-nil, lets /settings configure the orchestrator
 	// reporter. Nil in tests and in builds that do not wire it.
 	Reporter Reporter
+	// ControlKeyPath is control.json. Empty disables the control key form.
+	ControlKeyPath string
+	// ControlKeyEnvSet is true when DIY_ORCHESTRATOR_CONTROL_KEY wins.
+	ControlKeyEnvSet bool
 }
 
 // syncAllSpokes reconciles routes and firewall policies for every non-hub
@@ -204,6 +209,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /settings", s.handleSettingsForm)
 	mux.HandleFunc("POST /settings", s.handleUpdateSettings)
 	mux.HandleFunc("POST /settings/reporter", s.handleUpdateReporter)
+	mux.HandleFunc("POST /settings/control", s.handleUpdateControlKey)
 	mux.HandleFunc("POST /theme", s.handleSetTheme)
 	mux.HandleFunc("GET /topology", s.handleTopology)
 	mux.HandleFunc("GET /export", s.handleExport)
@@ -1279,6 +1285,10 @@ func (s *Server) handleSettingsForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, topology site.Topology, topologyErr string, rep *reporterView) {
+	s.renderSettingsWithControlError(w, r, topology, topologyErr, rep, "")
+}
+
+func (s *Server) renderSettingsWithControlError(w http.ResponseWriter, r *http.Request, topology site.Topology, topologyErr string, rep *reporterView, controlErr string) {
 	data := map[string]any{"Title": "settings", "Topology": topology}
 	if topologyErr != "" {
 		data["Error"] = topologyErr
@@ -1286,7 +1296,27 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, topology
 	if rep != nil {
 		data["Reporter"] = rep
 	}
+	set, loadErr := s.controlKeySet()
+	if controlErr == "" {
+		controlErr = loadErr
+	}
+	data["ControlKeySet"] = set
+	data["ControlKeyManagedByEnv"] = s.ControlKeyEnvSet
+	if controlErr != "" {
+		data["ControlKeyError"] = controlErr
+	}
 	s.render(w, r, settingsTmpl, data)
+}
+
+func (s *Server) controlKeySet() (bool, string) {
+	if s.ControlKeyPath == "" {
+		return false, ""
+	}
+	key, err := control.LoadKeyFile(s.ControlKeyPath)
+	if err != nil {
+		return false, err.Error()
+	}
+	return key != "", ""
 }
 
 // reporterView is the settings page's read model. It never carries the key,
@@ -1421,6 +1451,49 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		view.IntervalSeconds = interval
 		view.CAFile = cfg.CAFile
 		s.renderSettings(w, r, inv.Topology, "", view)
+		return
+	}
+	http.Redirect(w, r, "/settings", http.StatusFound)
+}
+
+// handleUpdateControlKey stores the orchestrator control key. A restart
+// applies it: the control loop is started once with the daemon.
+func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) {
+	if s.ControlKeyEnvSet {
+		inv, _ := site.Load(s.InvPath)
+		topology := site.TopologyHubSpoke
+		if inv != nil {
+			topology = inv.Topology
+		}
+		s.renderSettingsWithControlError(w, r, topology, "", s.reporterView(""),
+			"The control key is configured by DIY_ORCHESTRATOR_CONTROL_KEY.")
+		return
+	}
+	if s.ControlKeyPath == "" {
+		http.Error(w, "control key storage is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	inv, err := site.Load(s.InvPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var opErr error
+	if r.FormValue("clear") != "" {
+		opErr = control.ClearKeyFile(s.ControlKeyPath)
+	} else if key := strings.TrimSpace(r.FormValue("controlKey")); key != "" {
+		if s.Reporter == nil || strings.TrimSpace(s.Reporter.Status().Endpoint) == "" {
+			opErr = errors.New("Set and save the report endpoint before adding a control key.")
+		} else {
+			opErr = control.SaveKeyFile(s.ControlKeyPath, key)
+		}
+	}
+	if opErr != nil {
+		s.renderSettingsWithControlError(w, r, inv.Topology, "", s.reporterView(""), opErr.Error())
 		return
 	}
 	http.Redirect(w, r, "/settings", http.StatusFound)

@@ -398,11 +398,15 @@ func TestConfigFromEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("http endpoint rejected", func(t *testing.T) {
+	t.Run("http endpoint accepted", func(t *testing.T) {
 		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
 		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		if _, _, err := ConfigFromEnv(); err == nil {
-			t.Fatal("expected an error")
+		cfg, on, err := ConfigFromEnv()
+		if err != nil || !on {
+			t.Fatalf("http endpoint: on=%v err=%v", on, err)
+		}
+		if cfg.Endpoint != "http://orchestrator.example/api/v1/report" {
+			t.Errorf("endpoint = %q", cfg.Endpoint)
 		}
 	})
 
@@ -440,7 +444,7 @@ func TestConfigFromEnv(t *testing.T) {
 	})
 
 	t.Run("errors never contain the key", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
+		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "ftp://orchestrator.example/api/v1/report")
 		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
 		_, _, err := ConfigFromEnv()
 		if err == nil {

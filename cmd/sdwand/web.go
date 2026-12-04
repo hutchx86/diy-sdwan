@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -59,8 +61,10 @@ func (w webConfig) newUIServer(invPath string, tracker *status.Tracker, driftTra
 	uiServer := &webui.Server{
 		InvPath: invPath, ClientFactory: clientFactory, FirewallClientFactory: firewallClientFactory,
 		Status: tracker, EndpointDrift: driftTracker,
-		PinCert:  unifi.FetchCertFingerprint,
-		Reporter: rep,
+		PinCert:          unifi.FetchCertFingerprint,
+		Reporter:         rep,
+		ControlKeyPath:   filepath.Join(filepath.Dir(invPath), "control.json"),
+		ControlKeyEnvSet: strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY")) != "",
 	}
 	if wgStats.Enabled {
 		uiServer.WGStatsRunner = wgstats.ExecRunner()

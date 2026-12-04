@@ -59,12 +59,30 @@ type Executor interface {
 // from the reporter endpoint. It returns on=false when the key is unset, so
 // existing deployments keep monitoring without control.
 func ConfigFromEnv(reportEndpoint, caFile string) (Config, bool, error) {
+	return configForKey(reportEndpoint, caFile, strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY")))
+}
+
+// ConfigFromEnvOrFile prefers DIY_ORCHESTRATOR_CONTROL_KEY and otherwise reads
+// control.json, which the settings page writes. A missing file means control
+// is off.
+func ConfigFromEnvOrFile(reportEndpoint, caFile, keyPath string) (Config, bool, error) {
 	key := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY"))
+	if key == "" {
+		var err error
+		key, err = LoadKeyFile(keyPath)
+		if err != nil {
+			return Config{}, false, err
+		}
+	}
+	return configForKey(reportEndpoint, caFile, key)
+}
+
+func configForKey(reportEndpoint, caFile, key string) (Config, bool, error) {
 	if key == "" {
 		return Config{}, false, nil
 	}
 	if !strings.HasPrefix(key, "diyo_") {
-		return Config{}, false, errors.New("DIY_ORCHESTRATOR_CONTROL_KEY does not look like a control key (expected diyo_<id>_<secret>)")
+		return Config{}, false, errors.New("control key does not look like a control key (expected diyo_<id>_<secret>)")
 	}
 	base, err := controlBase(reportEndpoint)
 	if err != nil {
@@ -85,14 +103,14 @@ func ConfigFromEnv(reportEndpoint, caFile string) (Config, bool, error) {
 func controlBase(reportEndpoint string) (string, error) {
 	raw := strings.TrimSpace(reportEndpoint)
 	if raw == "" {
-		return "", errors.New("DIY_ORCHESTRATOR_CONTROL_KEY is set but no orchestrator report endpoint is configured")
+		return "", errors.New("a control key is set but no orchestrator report endpoint is configured")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("parsing orchestrator endpoint: %w", err)
 	}
-	if u.Scheme != "https" {
-		return "", errors.New("orchestrator endpoint must use https")
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "", errors.New("orchestrator endpoint must use http or https")
 	}
 	if u.Host == "" {
 		return "", errors.New("orchestrator endpoint must include a host")

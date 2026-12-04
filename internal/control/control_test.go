@@ -163,7 +163,7 @@ func TestControlBase(t *testing.T) {
 	}{
 		{"https://orch.example/api/v1/report", "https://orch.example", false},
 		{"https://orch.example/prefix/api/v1/report", "https://orch.example/prefix", false},
-		{"http://orch.example/api/v1/report", "", true},
+		{"http://orch.example/api/v1/report", "http://orch.example", false},
 		{"https://orch.example/api/v1/report?x=1", "https://orch.example", false},
 		{"https://orch.example/other", "", true},
 		{"", "", true},

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
@@ -2037,6 +2038,33 @@ func TestSettings_ReporterErrorDoesNotEchoKey(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), key) {
 		t.Errorf("error page echoed the report key")
+	}
+}
+
+func TestSettings_SavesControlKey(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	srv.Reporter = &fakeReporter{status: reporter.Status{
+		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
+	}}
+	form := url.Values{"controlKey": {"diyo_test_key"}}
+	req := httptest.NewRequest(http.MethodPost, "/settings/control", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	key, err := control.LoadKeyFile(srv.ControlKeyPath)
+	if err != nil || key != "diyo_test_key" {
+		t.Fatalf("stored key = %q, %v", key, err)
+	}
+
+	page := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/settings", nil))
+	body := page.Body.String()
+	if !strings.Contains(body, "Orchestrator control") || !strings.Contains(body, "clear control key") {
+		t.Errorf("settings page is missing the control key form")
 	}
 }
 

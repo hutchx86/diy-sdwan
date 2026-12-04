@@ -51,6 +51,7 @@
       <div class="field">
         <label for="reporter-endpoint">Report endpoint</label>
         <input id="reporter-endpoint" name="endpoint" value="{{.Endpoint}}" placeholder="https://orchestrator.example/api/v1/report">
+        <p class="hint">HTTP is allowed for local testing; use HTTPS for anything on a real network.</p>
       </div>
       <div class="field">
         <label for="reporter-interval">Interval (seconds)</label>
@@ -70,6 +71,32 @@
   {{end}}
 </div>
 {{end}}
+
+<h2>Orchestrator control</h2>
+<div class="panel">
+  <p class="hint">
+    The control key lets this daemon poll the orchestrator for actions. It is
+    stored in <code>control.json</code> next to the inventory with mode 0600,
+    is never shown again and is not included in a backup bundle. The report
+    endpoint above supplies the control URL.
+  </p>
+  {{if .ControlKeyError}}<div class="banner fail">{{.ControlKeyError}}</div>{{end}}
+  {{if .ControlKeyManagedByEnv}}
+    <p class="hint">Configured by <code>DIY_ORCHESTRATOR_CONTROL_KEY</code>; change it there and restart.</p>
+    <dl><dt>Control key</dt><dd>set by environment</dd></dl>
+  {{else}}
+    <form method="post" action="/settings/control"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+      <div class="field">
+        <label for="control-key">Control key</label>
+        <input id="control-key" type="password" name="controlKey" autocomplete="new-password" placeholder="{{if .ControlKeySet}}leave blank to keep the current key{{else}}diyo_&lt;id&gt;_&lt;secret&gt;{{end}}">
+        {{if .ControlKeySet}}<p class="hint">A control key is stored. Leave blank to keep it, or enter a replacement.</p>{{end}}
+      </div>
+      <button type="submit" class="primary">save control key</button>
+      {{if .ControlKeySet}}<button type="submit" name="clear" value="1">clear control key</button>{{end}}
+    </form>
+  {{end}}
+  <p class="hint">Restart sdwand after changing this key; the control loop starts with the daemon.</p>
+</div>
 
 <h2>Backup &amp; restore</h2>
 <div class="panel">
