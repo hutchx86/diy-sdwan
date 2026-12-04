@@ -2,6 +2,7 @@ package webui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -14,8 +15,8 @@ import (
 
 // ControlCapabilities lists the actions this server can execute. The
 // reporter advertises these; the orchestrator hides and rejects the rest.
-// fritzbox.add stays with the sdwand web UI: the orchestrator action does
-// not carry the site id and LAN subnets AddFritzbox needs.
+// FRITZ!Box sites are not implemented in the orchestrator control channel;
+// the sdwand web UI still manages them locally.
 func (s *Server) ControlCapabilities() []string {
 	caps := []string{
 		"site.create",
@@ -462,6 +463,15 @@ func (s *Server) controlApplyHub(ctx context.Context) (any, error) {
 // exposureFromParams builds the symmetric exposure policy the orchestrator
 // form exposes. "unchanged" (or an absent field) leaves the site as it is.
 func exposureFromParams(params map[string]any) (*site.Exposure, bool, error) {
+	if raw, ok, err := optionalStringParam(params, "exposure_json"); err != nil {
+		return nil, false, err
+	} else if ok && raw != "" {
+		var e site.Exposure
+		if err := json.Unmarshal([]byte(raw), &e); err != nil {
+			return nil, false, fmt.Errorf("control: exposure_json: %w", err)
+		}
+		return &e, true, nil
+	}
 	raw, ok, err := optionalStringParam(params, "exposure")
 	if err != nil {
 		return nil, false, err

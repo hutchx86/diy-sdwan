@@ -110,6 +110,31 @@ func TestControlUpdateExposureAndCert(t *testing.T) {
 	}
 }
 
+func TestControlUpdateExposureJSON(t *testing.T) {
+	inv := hubSpokeInventory()
+	inv.Sites = append(inv.Sites, site.Site{
+		ID: "site-b", Name: "Site B", Role: site.RoleSpoke,
+		LANSubnets: []string{"10.0.2.0/24"},
+	})
+	srv, path := newTestServer(t, inv, nil)
+	_, err := srv.ExecuteControl(context.Background(), "site.update", map[string]any{
+		"site_id":       "site-a",
+		"exposure_json": `{"egressAll":false,"egress":[{"siteId":"site-b","allSubnets":true}],"ingressAll":true}`,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteControl: %v", err)
+	}
+	loaded, err := site.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := loaded.Find("site-a").Exposure
+	if exp == nil || exp.EgressAll || !exp.IngressAll || len(exp.Egress) != 1 ||
+		exp.Egress[0].SiteID != "site-b" {
+		t.Fatalf("exposure = %+v", exp)
+	}
+}
+
 func TestControlSiteConfig(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	res, err := srv.ExecuteControl(context.Background(), "site.config", map[string]any{"site_id": "site-a"})
