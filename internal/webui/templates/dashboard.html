@@ -10,7 +10,7 @@
 {{if .Sites}}
 <div class="card-grid">
 {{range .Sites}}
-<article class="site-card">
+<article class="site-card{{if eq .Role "hub"}} hub-card{{end}}">
   <div class="site-card-header">
     <div>
       <div class="site-card-title">{{.Name}}</div>
@@ -52,9 +52,8 @@
     {{if and (eq .Role "spoke") (not .IsFritzbox)}}
     <form class="inline" method="post" action="/sites/{{.ID}}/sync"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Sync now</button></form>
     {{end}}
-    <a class="btn" href="/sites/{{.ID}}/wgconf">Details</a>
+    <a class="btn" href="/sites/{{.ID}}/wgconf">Manage</a>
     {{if eq .Role "spoke"}}
-    <a class="btn" href="/sites/{{.ID}}/edit">Edit</a>
     <a class="btn danger" href="/sites/{{.ID}}/delete">Delete</a>
     {{end}}
   </div>

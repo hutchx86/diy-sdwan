@@ -46,7 +46,6 @@ var templateFS embed.FS
 var (
 	dashboardTmpl = parsePage("dashboard.html")
 	newSiteTmpl   = parsePage("new_site.html")
-	editSiteTmpl  = parsePage("edit_site.html")
 	wgconfTmpl    = parsePage("wgconf.html")
 	settingsTmpl  = parsePage("settings.html")
 	topologyTmpl  = parsePage("topology.html")
@@ -638,25 +637,10 @@ func redirectTarget(r *http.Request) string {
 	return u.RequestURI()
 }
 
+// handleEditSiteForm preserves links to the old standalone edit page by
+// sending them to the site detail page, which now carries the edit form.
 func (s *Server) handleEditSiteForm(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	target := inv.Find(id)
-	if target == nil {
-		http.NotFound(w, r)
-		return
-	}
-	s.render(w, r, editSiteTmpl, map[string]any{
-		"Title": "edit site", "SiteID": id, "SiteName": displayName(*target), "LANSubnets": target.LANSubnets,
-		"ConsoleCertURL": target.ConsoleCertURL,
-		"Kind":           string(siteKind(*target)),
-		"LANAddress":     fritzboxLANAddress(*target),
-		"Exposure":       exposureViewFor(inv, id, target.LANSubnets, target.Exposure),
-	})
+	http.Redirect(w, r, "/sites/"+r.PathValue("id")+"/wgconf", http.StatusFound)
 }
 
 // handleUpdateSite saves a site's edited LAN subnets and exposure policy,
@@ -678,7 +662,6 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var siteName string
 	certURL := r.FormValue("consoleCertURL")
 	lanAddress := r.FormValue("lanAddress")
 	inv, err := site.Update(s.InvPath, func(inv *site.Inventory) error {
@@ -686,7 +669,6 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		if target == nil {
 			return errSiteNotFound
 		}
-		siteName = displayName(*target)
 		if err := inv.SetLANSubnets(id, subnets); err != nil {
 			return err
 		}
@@ -716,18 +698,23 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		if vi == nil {
 			vi, _ = site.Load(s.InvPath)
 		}
-		kind := site.KindUniFi
-		if t := vi.Find(id); t != nil {
-			kind = siteKind(*t)
+		var target *site.Site
+		if vi != nil {
+			target = vi.Find(id)
 		}
-		s.render(w, r, editSiteTmpl, map[string]any{
-			"Title": "edit site", "SiteID": id, "SiteName": siteName,
-			"LANSubnets": subnets, "Error": err.Error(),
-			"ConsoleCertURL": certURL,
-			"Kind":           string(kind),
-			"LANAddress":     lanAddress,
-			"Exposure":       exposureViewFor(vi, id, subnets, exposureFromRequest(vi, r)),
-		})
+		if target == nil {
+			http.NotFound(w, r)
+			return
+		}
+		// Re-render the detail page with the submitted values so a rejected
+		// edit keeps what the operator typed, not the saved inventory.
+		data := s.siteDetailData(r, vi, target)
+		data["LANSubnets"] = subnets
+		data["ConsoleCertURL"] = certURL
+		data["LANAddress"] = lanAddress
+		data["Exposure"] = exposureViewFor(vi, id, subnets, exposureFromRequest(vi, r))
+		data["FormError"] = err.Error()
+		s.render(w, r, wgconfTmpl, data)
 		return
 	}
 
@@ -835,27 +822,19 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/sites", http.StatusFound)
 }
 
-func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	target := inv.Find(id)
-	if target == nil {
-		http.NotFound(w, r)
-		return
-	}
-
+// siteDetailData builds the single site page: its current state, the edit
+// form for its network and reachability policy, its route policy and the
+// WireGuard config. handleUpdateSite reuses it to re-render after a rejected
+// edit.
+func (s *Server) siteDetailData(r *http.Request, inv *site.Inventory, target *site.Site) map[string]any {
+	id := target.ID
 	statusRecord, known := s.Status.Get(id)
 	overlayCIDR := inv.OverlayCIDR
 	if overlayCIDR == "" {
 		overlayCIDR = site.DefaultOverlayCIDR
 	}
 	data := map[string]any{
-		"Title":              "wg config",
+		"Title":              "site",
 		"SiteID":             id,
 		"SiteName":           displayName(*target),
 		"Role":               target.Role,
@@ -863,13 +842,13 @@ func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
 		"ConsoleAddr":        target.ConsoleAddr,
 		"FritzboxLANAddress": fritzboxLANAddress(*target),
 		"LANSubnets":         target.LANSubnets,
+		"LANAddress":         fritzboxLANAddress(*target),
+		"ConsoleCertURL":     target.ConsoleCertURL,
 		"OverlayCIDR":        overlayCIDR,
 		"PinnedCert":         target.ConsoleCertFingerprint,
 		"CertURL":            target.ConsoleCertURL,
 		"Status":             toStatusView(statusRecord, known),
-	}
-	if e := r.URL.Query().Get("cert_error"); e != "" {
-		data["CertError"] = e
+		"Exposure":           exposureViewFor(inv, id, target.LANSubnets, target.Exposure),
 	}
 
 	// Reachable subnets and the config itself can fail independently (e.g.
@@ -884,7 +863,7 @@ func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
 
 	text, genErr := generateSiteConfig(inv, *target)
 	if genErr != nil {
-		data["Error"] = genErr.Error()
+		data["ConfigError"] = genErr.Error()
 	} else {
 		data["Config"] = text
 	}
@@ -895,6 +874,25 @@ func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
 		data["Live"] = live
 	}
 
+	return data
+}
+
+func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
+	inv, err := site.Load(s.InvPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	target := inv.Find(r.PathValue("id"))
+	if target == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	data := s.siteDetailData(r, inv, target)
+	if e := r.URL.Query().Get("cert_error"); e != "" {
+		data["CertError"] = e
+	}
 	s.render(w, r, wgconfTmpl, data)
 }
 

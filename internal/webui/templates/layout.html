@@ -206,6 +206,23 @@
   .site-card-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .site-card-footer { margin-top: auto; padding-top: 11px; border-top: 1px solid var(--line); }
   .site-card-footer.actions { margin-top: auto; }
+  /* The hub is one link in the chain every spoke shares, not another spoke:
+     give it a full-width bar above the spoke grid instead of a card. */
+  .site-card.hub-card {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 22px;
+    padding: 12px 16px;
+    border-color: rgba(34, 211, 238, .35);
+    background: linear-gradient(90deg, rgba(34, 211, 238, .06), var(--panel) 45%);
+  }
+  .site-card.hub-card .site-card-header { flex: 0 0 auto; min-width: 12rem; }
+  .site-card.hub-card dl { display: flex; flex-wrap: wrap; gap: 4px 0; align-items: baseline; }
+  .site-card.hub-card dt { margin-right: 5px; }
+  .site-card.hub-card dd { margin-right: 20px; }
+  .site-card.hub-card .site-card-footer { margin-top: 0; margin-left: auto; padding-top: 0; border-top: 0; }
   .empty-card { padding: 2.5rem; text-align: center; }
   .conflict-reason { max-width: 36rem; font-size: 11px; }
   .status-line { color: var(--muted); font-size: 12px; line-height: 1.7; margin-bottom: 14px; min-height: 18px; overflow-wrap: anywhere; }
@@ -242,6 +259,8 @@
     .field.wide { grid-column: auto; }
     .page-head { align-items: flex-start; }
     dl { grid-template-columns: 95px 1fr; }
+    .site-card.hub-card { flex-direction: column; align-items: flex-start; }
+    .site-card.hub-card .site-card-footer { margin-left: 0; }
   }
 </style>
 </head>

@@ -563,10 +563,10 @@ func TestSyncSite_ShowsPausedStatusOnSubnetConflict(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_PrefillsCurrentSubnets(t *testing.T) {
+func TestSiteDetail_PrefillsCurrentSubnets(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -576,7 +576,7 @@ func TestEditSiteForm_PrefillsCurrentSubnets(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_ShowsExposureWidget(t *testing.T) {
+func TestSiteDetail_ShowsExposureWidget(t *testing.T) {
 	inv := hubSpokeInventory()
 	inv.Sites = append(inv.Sites, site.Site{
 		ID: "site-b", Name: "Site B", Role: site.RoleSpoke, UniFiSiteID: "default",
@@ -586,14 +586,14 @@ func TestEditSiteForm_ShowsExposureWidget(t *testing.T) {
 	srv, _ := newTestServer(t, inv, nil)
 
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
 	for _, want := range []string{"Site reachability", "site-b"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("edit form missing %q; got:\n%s", want, body)
+			t.Errorf("site page missing %q; got:\n%s", want, body)
 		}
 	}
 }
@@ -808,19 +808,20 @@ func TestRender_AccentFromCookie(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_NoLongerHasRouteControl(t *testing.T) {
-	inv := hubSpokeInventory()
-	inv.Sites = append(inv.Sites, site.Site{
-		ID: "site-b", Name: "Site B", Role: site.RoleSpoke, UniFiSiteID: "default",
-		LANSubnets: []string{"10.0.2.0/24"},
-		WireGuard:  site.WireGuardConfig{PublicKey: "site-b-pub", OverlayIP: "10.100.0.3/32"},
-	})
-	srv, _ := newTestServer(t, inv, nil)
+func TestSiteDetail_HasSingleManageActionAndInlineConfigForm(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
-	if body := rec.Body.String(); strings.Contains(body, "Route control") {
-		t.Errorf("the separate route-control fieldset should be gone; got:\n%s", body)
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, `action="/sites/site-a/edit"`) {
+		t.Errorf("the site page should carry the edit form; got:\n%s", body)
+	}
+	if !strings.Contains(body, "Configuration") {
+		t.Errorf("the site page should have a configuration panel; got:\n%s", body)
+	}
+	if strings.Contains(body, `href="/sites/site-a/edit"`) {
+		t.Errorf("the site page should not link to a separate edit page; got:\n%s", body)
 	}
 }
 
@@ -872,22 +873,34 @@ func TestTopology_MarksDisabledRoutes(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_NotFoundForUnknownSite(t *testing.T) {
+func TestEditSiteForm_RedirectsToSiteDetail(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/nope/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); got != "/sites/site-a/wgconf" {
+		t.Errorf("Location = %q, want /sites/site-a/wgconf", got)
+	}
+}
+
+func TestSiteDetail_NotFoundForUnknownSite(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/nope/wgconf", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
 }
 
-func TestEditSiteForm_PrefillsConsoleCertURL(t *testing.T) {
+func TestSiteDetail_PrefillsConsoleCertURL(t *testing.T) {
 	inv := hubSpokeInventory()
 	inv.Find("site-a").ConsoleCertURL = "https://pki.example.com/console.pem"
 	srv, _ := newTestServer(t, inv, nil)
 
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -2265,12 +2278,24 @@ func TestDashboard_AllCardActionsAreButtons(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		`class="btn" href="/sites/site-a/wgconf"`,
-		`class="btn" href="/sites/site-a/edit"`,
 		`class="btn danger" href="/sites/site-a/delete"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard action missing %q; got:\n%s", want, body)
 		}
+	}
+	// One Manage button replaces the separate Details and Edit pair.
+	if strings.Contains(body, `href="/sites/site-a/edit"`) {
+		t.Errorf("dashboard should not link to a separate edit page; got:\n%s", body)
+	}
+}
+
+func TestDashboard_HubCardSpansTheGrid(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites", nil))
+	if body := rec.Body.String(); !strings.Contains(body, `class="site-card hub-card"`) {
+		t.Errorf("the hub should render with the full-width hub-card class; got:\n%s", body)
 	}
 }
 

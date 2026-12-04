@@ -12,7 +12,6 @@
     </form>
     {{end}}
     <a class="btn" href="/sites/{{.SiteID}}/wgconf/download" download="{{.SiteID}}.conf">&darr; Download .conf</a>
-    <a class="btn" href="/sites/{{.SiteID}}/edit">Edit</a>
     {{if eq .Role "spoke"}}<a class="btn danger" href="/sites/{{.SiteID}}/delete">Delete</a>{{end}}
   </div>
 </div>
@@ -42,11 +41,6 @@
           {{else}}<span class="pill">never synced</span>{{end}}
         </div>
       </div>
-      <div class="detail-section">
-        <span class="detail-label">This site's own subnet(s)</span>
-        <p>{{if .LANSubnets}}{{range .LANSubnets}}<code>{{.}}</code> {{end}}{{else}}<span class="muted">none configured</span>{{end}}
-        <a class="link" href="/sites/{{.SiteID}}/edit">edit</a></p>
-      </div>
 
       {{if and (eq .Kind "unifi") (eq .Role "spoke")}}
       <div class="detail-section">
@@ -61,9 +55,66 @@
         <form class="inline" method="post" action="/sites/{{.SiteID}}/pin-cert"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
           <button type="submit">{{if .PinnedCert}}Re-pin certificate{{else}}Pin certificate{{end}}</button>
         </form>
-        <p class="hint">Fetches the console's current certificate and stores its SHA-256. For a certificate that rotates, set a public-certificate URL on the <a class="link" href="/sites/{{.SiteID}}/edit">edit page</a> instead.</p>
+        <p class="hint">Fetches the console's current certificate and stores its SHA-256. For a certificate that rotates, set a public-certificate URL below instead.</p>
       </div>
       {{end}}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Configuration</h2><span class="right">network and reachability</span></div>
+      {{if .FormError}}<div class="banner fail">{{.FormError}}</div>{{end}}
+      <form method="post" action="/sites/{{.SiteID}}/edit"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{if eq .Kind "fritzbox"}}
+        <fieldset class="form-section">
+          <legend>FRITZ!Box</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label for="lanAddress">FRITZ!Box LAN address</label>
+              <input id="lanAddress" name="lanAddress" value="{{.LANAddress}}" placeholder="192.168.178.1">
+            </div>
+            <div class="field wide">
+              <p class="hint">The box's own LAN IP. AVM's WireGuard uses this exact address; the hub routes the box's LAN to this peer. It must fall inside one of the LAN subnets below. Leave blank to derive the first usable host.</p>
+            </div>
+          </div>
+        </fieldset>
+        {{end}}
+
+        <fieldset class="form-section">
+          <legend>Network</legend>
+          <div class="form-grid">
+            <div class="field wide">
+              <label>LAN subnets</label>
+              <div id="subnets">
+                {{range .LANSubnets}}
+                <div class="subnet-row"><input name="lanCIDR" value="{{.}}" required oninput="syncIngressSubnets()"> <button type="button" class="btn" onclick="this.parentElement.remove(); syncIngressSubnets()">Remove</button></div>
+                {{else}}
+                <div class="subnet-row"><input name="lanCIDR" placeholder="10.0.1.0/24" required oninput="syncIngressSubnets()"> <button type="button" class="btn" onclick="this.parentElement.remove(); syncIngressSubnets()">Remove</button></div>
+                {{end}}
+              </div>
+              <button type="button" class="btn" onclick="addSubnetRow()">+ Add subnet</button>
+              <p class="hint">Every local range other sites should reach through the tunnel. Changing this pushes updated routes to every other site, not just this one.</p>
+            </div>
+          </div>
+        </fieldset>
+
+        {{if eq .Kind "unifi"}}
+        <fieldset class="form-section">
+          <legend>Certificate</legend>
+          <div class="form-grid">
+            <div class="field wide">
+              <label for="consoleCertURL">Public certificate URL <span class="muted">(optional)</span></label>
+              <input id="consoleCertURL" name="consoleCertURL" value="{{.ConsoleCertURL}}" placeholder="https://example.com/console.pem">
+              <p class="hint">Only needed for a self-signed or otherwise untrusted certificate. The PEM is fetched on every sync, so rotating certificates keep working. Leave blank for a publicly trusted certificate.</p>
+            </div>
+          </div>
+        </fieldset>
+        {{end}}
+
+        {{template "exposure" .Exposure}}
+        <div class="actions">
+          <button type="submit" class="primary">Save changes</button>
+        </div>
+      </form>
     </section>
 
     <section class="panel">
@@ -103,8 +154,8 @@
 
     <section class="panel">
       <div class="panel-head"><h2>WireGuard config</h2><span class="right">one-time import</span></div>
-      {{if .Error}}
-      <div class="banner fail">{{.Error}}</div>
+      {{if .ConfigError}}
+      <div class="banner fail">{{.ConfigError}}</div>
       {{else}}
       <p class="hint">{{if eq .Kind "fritzbox"}}Import this into {{.SiteID}}'s FRITZ!Box UI (Internet &gt; Permit Access &gt; VPN &gt; WireGuard &gt; "Import configuration"). AVM has no API, so this is a one-time manual step.{{else}}Paste this into {{.SiteID}}'s Network app UI (VPN &gt; WireGuard client, or the equivalent import flow). This is the one manual, one-time step nothing else can automate.{{end}}</p>
       <textarea readonly onclick="this.select()">{{.Config}}</textarea>
@@ -160,4 +211,13 @@
     {{end}}
   </aside>
 </div>
+<script>
+function addSubnetRow() {
+  const row = document.createElement('div');
+  row.className = 'subnet-row';
+  row.innerHTML = '<input name="lanCIDR" placeholder="10.0.2.0/24" required oninput="syncIngressSubnets()"> ' +
+    '<button type="button" class="btn" onclick="this.parentElement.remove(); syncIngressSubnets()">Remove</button>';
+  document.getElementById('subnets').appendChild(row);
+}
+</script>
 {{end}}
