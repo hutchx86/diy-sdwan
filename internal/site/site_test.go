@@ -211,7 +211,7 @@ func TestSetConsoleCertURL_RejectsNonHTTPURL(t *testing.T) {
 	if _, err := inv.AddSite("site-a", "Site A", "10.0.0.2", "key-a", []string{"10.0.1.0/24"}, RoleSpoke); err != nil {
 		t.Fatalf("AddSite: %v", err)
 	}
-	for _, bad := range []string{"not a url", "example.com/cert.pem", "ftp://example.com/cert.pem", "file:///etc/passwd"} {
+	for _, bad := range []string{"not a url", "example.com/cert.pem", "ftp://example.com/cert.pem", "file:///etc/passwd", "http://example.com/cert.pem"} {
 		if err := inv.SetConsoleCertURL("site-a", bad); err == nil {
 			t.Errorf("SetConsoleCertURL(%q) succeeded, want an error", bad)
 		}

@@ -130,7 +130,8 @@ func TestSpokeConfig_OmitsOwnConsoleIPWhenUnset(t *testing.T) {
 }
 
 func TestSpokeConfig_NeverIncludesTheHubsOwnEmptyConsoleAddr(t *testing.T) {
-	// The hub's ConsoleAddr is always "" (it's not a UniFi console), // consoleManagementIP("") must resolve to nothing, not some
+	// The hub's ConsoleAddr is always "" (it's not a UniFi console):
+	// consoleManagementIP("") must resolve to nothing, not some
 	// degenerate "/32" entry.
 	inv := testInventory()
 	conf, err := SpokeConfig(inv, *inv.Find("site-a"))

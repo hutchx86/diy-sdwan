@@ -2,9 +2,9 @@
 // not want to run an OIDC provider: one local username and password, checked
 // with bcrypt and stored in a JSON file.
 //
-// There is no lockout or rate limiting on failed attempts, so it is meant
-// for a single-admin tool behind -trusted-proxy-addr and/or a firewall, not
-// for direct exposure to the internet.
+// Failed attempts are rate limited per client address (see failureLimiter),
+// but it is still meant for a single-admin tool behind -trusted-proxy-addr
+// and/or a firewall, not for direct exposure to the internet.
 package passwordauth
 
 import (
@@ -121,7 +121,8 @@ type Config struct {
 
 // Authenticator is a local username/password login backend.
 type Authenticator struct {
-	cfg Config
+	cfg     Config
+	limiter *failureLimiter
 }
 
 // New validates cfg. It does not require the credentials file to exist
@@ -137,17 +138,24 @@ func New(cfg Config) (*Authenticator, error) {
 	if cfg.CookieName == "" {
 		cfg.CookieName = websession.DefaultCookieName
 	}
-	return &Authenticator{cfg: cfg}, nil
+	return &Authenticator{cfg: cfg, limiter: newFailureLimiter()}, nil
 }
 
 // LoginFormHandler renders the username/password form. A "?err=1" query
 // param (set by LoginHandler's redirect on failure) shows an inline error
 // without leaking whether it was the username or the password that was
-// wrong.
+// wrong; "?err=limit" says the client has hit the failed-attempt limit.
 func (a *Authenticator) LoginFormHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write([]byte(loginPage(r.URL.Query().Get("err") == "1")))
+	msg := ""
+	switch r.URL.Query().Get("err") {
+	case "1":
+		msg = msgBadCredentials
+	case "limit":
+		msg = msgTooManyAttempts
+	}
+	w.Write([]byte(loginPage(msg)))
 }
 
 // LoginHandler checks the submitted username/password against the
@@ -158,6 +166,12 @@ func (a *Authenticator) LoginFormHandler(w http.ResponseWriter, r *http.Request)
 // by timing from a wrong password for the right one.
 func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	client := clientKey(r)
+	// Checked before bcrypt, so a blocked client costs no hashing work.
+	if !a.limiter.allowed(client) {
+		http.Redirect(w, r, "/auth/login?err=limit", http.StatusFound)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
@@ -171,6 +185,7 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		// CompareHashAndPassword against a fixed dummy hash so this path
 		// costs the same as a real mismatch, not an early return.
 		bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
+		a.limiter.fail(client)
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
 	}
@@ -181,9 +196,12 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	// timing difference tells an attacker the username exists.
 	pwErr := bcrypt.CompareHashAndPassword([]byte(creds.PasswordHash), []byte(password))
 	if username != creds.Username || pwErr != nil {
+		a.limiter.fail(client)
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
 	}
+
+	a.limiter.succeed(client)
 
 	csrf, err := websession.NewCSRFToken()
 	if err != nil {
@@ -208,9 +226,12 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// LogoutHandler clears the local session cookie.
+// LogoutHandler revokes the session and clears its cookie.
 func (a *Authenticator) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s, ok := websession.SessionFromContext(r.Context()); ok {
+		websession.Revoke(s)
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     a.cfg.CookieName,
 		Path:     "/",

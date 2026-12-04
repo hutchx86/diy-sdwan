@@ -22,6 +22,17 @@ import (
 // where an unreachable console stalled the serve loop's shutdown.
 const defaultTimeout = 10 * time.Second
 
+// idleConnTimeout closes kept-alive console connections. Every sync builds a
+// new Client and Transport, and nothing calls CloseIdleConnections, so without
+// a limit each sync's idle connections and their goroutines would linger until
+// the console dropped them.
+const idleConnTimeout = 30 * time.Second
+
+// maxResponseBytes caps a console response body. The largest real responses
+// (route and firewall policy lists) are well under a megabyte; the cap stops
+// a misbehaving console from streaming an unbounded body into memory.
+const maxResponseBytes = 16 << 20
+
 // Client talks to one UniFi console.
 type Client struct {
 	// Addr is the console's address, host or host:port, no scheme.
@@ -66,7 +77,7 @@ func New(addr, apiKey string, opts TLSOptions) *Client {
 		opts.RootCAs = pool
 	}
 	cfg, tlsErr := newTLSConfig(opts)
-	transport := &http.Transport{}
+	transport := &http.Transport{IdleConnTimeout: idleConnTimeout}
 	if cfg != nil {
 		transport.TLSClientConfig = cfg
 	}
@@ -98,7 +109,8 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("unifi: %s %s: HTTP %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
 }
 
-// IsNotFound reports whether err is a StatusError with a 404 status, // i.e. the console already agrees the resource doesn't exist.
+// IsNotFound reports whether err is a StatusError with a 404 status:
+// i.e. the console already agrees the resource doesn't exist.
 func IsNotFound(err error) bool {
 	var se *StatusError
 	return errors.As(err, &se) && se.StatusCode == http.StatusNotFound
@@ -153,12 +165,15 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("unifi: reading response body: %w", err)
 	}
+	if len(respBody) > maxResponseBytes {
+		return fmt.Errorf("unifi: %s %s: response body exceeds %d bytes", method, path, maxResponseBytes)
+	}
 	if resp.StatusCode >= 300 {
-		return &StatusError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: string(respBody)}
+		return &StatusError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: truncateBody(respBody)}
 	}
 	if out == nil || len(respBody) == 0 {
 		return nil
@@ -167,6 +182,17 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return fmt.Errorf("unifi: decoding response from %s %s: %w", method, path, err)
 	}
 	return nil
+}
+
+// maxErrorBodyBytes bounds how much of an error response a StatusError
+// carries, since its text ends up in logs and on web UI pages.
+const maxErrorBodyBytes = 1024
+
+func truncateBody(b []byte) string {
+	if len(b) <= maxErrorBodyBytes {
+		return string(b)
+	}
+	return string(b[:maxErrorBodyBytes]) + "... (truncated)"
 }
 
 // resolveSiteID maps a site's console-visible name to the internal UUID the

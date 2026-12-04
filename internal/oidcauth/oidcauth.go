@@ -195,10 +195,13 @@ func (a *Authenticator) CallbackHandler(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// LogoutHandler clears the local session cookie. It does not also call the
+// LogoutHandler revokes the session and clears its cookie. It does not also call the
 // issuer's end-session endpoint.
 func (a *Authenticator) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s, ok := websession.SessionFromContext(r.Context()); ok {
+		websession.Revoke(s)
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     a.cfg.CookieName,
 		Path:     "/",

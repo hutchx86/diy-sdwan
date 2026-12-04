@@ -72,7 +72,8 @@ func SpokeConfig(inv *site.Inventory, spoke site.Site) (string, error) {
 	fmt.Fprintf(&b, "PrivateKey = %s\n", spoke.WireGuard.PrivateKey)
 	fmt.Fprintf(&b, "Address = %s\n", spoke.WireGuard.OverlayIP)
 	// UniFi's own WireGuard-client import rejects a config with no DNS
-	// line at all ("invalid DNS in [Interface]. Use DNS = IP Address"), // omitting it entirely, which is valid wg-quick syntax, isn't valid
+	// line at all ("invalid DNS in [Interface]. Use DNS = IP Address"):
+	// omitting it entirely, which is valid wg-quick syntax, isn't valid
 	// enough for UniFi's importer specifically. The value itself is
 	// functionally inert here: AllowedIPs below is scoped to the overlay
 	// and other sites' LANs, not 0.0.0.0/0, so this interface never

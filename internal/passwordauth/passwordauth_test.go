@@ -263,3 +263,33 @@ func TestNew_RejectsEmptyCredentialsPath(t *testing.T) {
 		t.Fatal("expected an error for an empty CredentialsPath")
 	}
 }
+
+func TestLogoutHandler_RevokesSessionCookie(t *testing.T) {
+	a := newTestAuthenticator(t, filepath.Join(t.TempDir(), "passwd.json"))
+	logout := a.Middleware(http.HandlerFunc(a.LogoutHandler))
+	page := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	const csrf = "logout-revocation-token"
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: csrf, Expiry: time.Now().Add(time.Hour)})
+	cookie := &http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue}
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", csrf)
+	rec := httptest.NewRecorder()
+	logout.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("logout status = %d, want 302", rec.Code)
+	}
+
+	// A copy of the cookie kept after logout must no longer authenticate.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	page.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/auth/login" {
+		t.Fatalf("replayed cookie after logout: status %d location %q, want a redirect to /auth/login", rec.Code, rec.Header().Get("Location"))
+	}
+}

@@ -19,6 +19,10 @@ ConfigurationDirectory=sdwand
 
 NoNewPrivileges=true
 ProtectSystem=strict
+# ProtectSystem=strict leaves StateDirectory writable but not
+# ConfigurationDirectory. The daemon saves the inventory and reporter.json
+# here (web UI, control loop, endpoint updates), so it must be writable.
+ReadWritePaths=/etc/sdwand
 ProtectHome=true
 PrivateTmp=true
 

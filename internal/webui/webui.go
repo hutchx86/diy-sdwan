@@ -83,7 +83,8 @@ type Server struct {
 	// treats that the same as "never checked yet".
 	EndpointDrift *endpointwatch.Tracker
 	// WGStatsRunner is nil unless live tunnel stats are wanted (and, in
-	// practice, unless this process is running on the hub box itself, // see internal/wgstats). WGInterface defaults to "wg0" when empty, and
+	// practice, unless this process is running on the hub box itself:
+	// see internal/wgstats). WGInterface defaults to "wg0" when empty, and
 	// WGStatsInterval (the spacing between the two counter readings a
 	// throughput rate is derived from) defaults to
 	// wgstats.DefaultRateInterval when zero. The Sampler built from these
@@ -136,7 +137,8 @@ func (s *Server) syncAllSpokes(ctx context.Context, inv *site.Inventory) {
 // present, a no-op otherwise (mesh topology, no hub yet, or
 // -manage-hub-wg simply not enabled on this process). Errors are logged,
 // not returned: a stale wg0 is worth surfacing in the log, but must
-// never turn "the site was saved" into an HTTP error for the operator, // the inventory write already succeeded and is the source of truth
+// never turn "the site was saved" into an HTTP error for the operator:
+// the inventory write already succeeded and is the source of truth
 // either way.
 func (s *Server) reapplyHubWG(ctx context.Context, inv *site.Inventory) {
 	if s.HubWGApplier == nil || inv.Topology != site.TopologyHubSpoke {

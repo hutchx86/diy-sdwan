@@ -1,8 +1,10 @@
 package unifi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,6 +50,42 @@ func TestNew_SetsARequestTimeout(t *testing.T) {
 	c := New("10.0.0.1", "key", TLSOptions{InsecureSkipVerify: true})
 	if c.HTTP.Timeout <= 0 {
 		t.Fatal("Client.HTTP.Timeout is unset, a hung/unreachable console would block callers indefinitely")
+	}
+}
+
+func TestDo_RejectsOversizedResponse(t *testing.T) {
+	client, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write(bytes.Repeat([]byte(" "), maxResponseBytes+1))
+	})
+	_, err := client.Info(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("error = %v, want an oversized-body error", err)
+	}
+}
+
+func TestDo_TruncatesErrorBody(t *testing.T) {
+	client, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write(bytes.Repeat([]byte("x"), 10*maxErrorBodyBytes))
+	})
+	_, err := client.Info(context.Background())
+	var se *StatusError
+	if !errors.As(err, &se) {
+		t.Fatalf("error = %v, want a *StatusError", err)
+	}
+	if len(se.Body) > maxErrorBodyBytes+len("... (truncated)") {
+		t.Errorf("StatusError.Body is %d bytes, want it truncated near %d", len(se.Body), maxErrorBodyBytes)
+	}
+}
+
+func TestNew_BoundsIdleConnections(t *testing.T) {
+	c := New("10.0.0.1", "key", TLSOptions{})
+	tr, ok := c.HTTP.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", c.HTTP.Transport)
+	}
+	if tr.IdleConnTimeout <= 0 {
+		t.Errorf("IdleConnTimeout = %v, want a positive limit so per-sync transports release their connections", tr.IdleConnTimeout)
 	}
 }
 

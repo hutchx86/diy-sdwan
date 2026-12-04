@@ -268,7 +268,7 @@ commands:
                                          fingerprint in the inventory, so later connections verify it.
                                          Trust-on-first-use, verify the printed fingerprint out-of-band.
   set-cert-url <site-id> <url|-to-clear>
-                                         set (or clear) an http(s) URL serving the console's public
+                                         set (or clear) an https URL serving the console's public
                                          certificate as PEM. Fetched on every sync and trusted for this
                                          console's HTTPS connection, the way to trust a self-signed
                                          certificate that rotates, instead of pinning an exact leaf.
@@ -329,7 +329,8 @@ func clientFactory(s site.Site) routesync.Client {
 	return unifi.New(s.ConsoleAddr, s.APIKey, consoleTLSFor(s))
 }
 
-// firewallClientFactory is clientFactory's firewallsync equivalent, // same console, same *unifi.Client, just satisfying a different (smaller)
+// firewallClientFactory is clientFactory's firewallsync equivalent:
+// same console, same *unifi.Client, just satisfying a different (smaller)
 // interface.
 func firewallClientFactory(s site.Site) firewallsync.Client {
 	return unifi.New(s.ConsoleAddr, s.APIKey, consoleTLSFor(s))

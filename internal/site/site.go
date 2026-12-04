@@ -28,7 +28,8 @@ var siteIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // hyphen and underscore.
 func ValidID(id string) bool { return siteIDPattern.MatchString(id) }
 
-// DefaultUniFiSiteID is the console-internal site name AddSite assumes, // "default" is what a UDM/UCG/UXG reports until an admin explicitly
+// DefaultUniFiSiteID is the console-internal site name AddSite assumes:
+// "default" is what a UDM/UCG/UXG reports until an admin explicitly
 // creates additional sites on it, which the overwhelming majority never
 // do. A console with real multiple sites needs this overridden by hand in
 // the inventory file; there is no UI or CLI for it.
@@ -366,7 +367,8 @@ func (inv *Inventory) Hub() *Site {
 }
 
 // NextOverlayIP returns the next unused address in overlayCIDR, as a
-// "<ip>/32" string, skipping the network address itself. Deterministic, // walks the range in order and returns the first address no site already
+// "<ip>/32" string, skipping the network address itself. Deterministic:
+// walks the range in order and returns the first address no site already
 // has assigned, so the same inventory state always allocates the same way.
 func (inv *Inventory) NextOverlayIP(overlayCIDR string) (string, error) {
 	_, ipnet, err := net.ParseCIDR(overlayCIDR)
@@ -676,8 +678,9 @@ func (inv *Inventory) SetFritzboxDNS(id string, dns []string) error {
 
 // SetConsoleCertURL sets (or, with an empty string, clears) the URL a site's
 // console public certificate is fetched from each sync. Only an absolute
-// http(s) URL is accepted, so a typo is caught here rather than surfacing
-// later as a sync-time fetch failure. See Site.ConsoleCertURL.
+// https URL is accepted: the fetched certificate becomes a trust anchor, so
+// the fetch must be authenticated. Checking here also catches a typo before
+// it surfaces as a sync-time fetch failure. See Site.ConsoleCertURL.
 func (inv *Inventory) SetConsoleCertURL(id, rawURL string) error {
 	target := inv.Find(id)
 	if target == nil {
@@ -686,8 +689,8 @@ func (inv *Inventory) SetConsoleCertURL(id, rawURL string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL != "" {
 		u, err := url.Parse(rawURL)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return fmt.Errorf("site: console certificate URL %q must be an absolute http(s) URL", rawURL)
+		if err != nil || u.Host == "" || u.Scheme != "https" {
+			return fmt.Errorf("site: console certificate URL %q must be an absolute https URL", rawURL)
 		}
 	}
 	target.ConsoleCertURL = rawURL
@@ -901,7 +904,8 @@ func SubnetsOverlap(a, b string) (bool, error) {
 
 // SubnetConflicts checks candidate subnets, which may belong to a site
 // that doesn't exist in inv yet (AddSite) or does (SetLANSubnets), hence
-// excludeSiteID rather than reading the site's current subnets itself, // against every other site's declared LANSubnets, returning every overlap
+// excludeSiteID rather than reading the site's current subnets itself:
+// against every other site's declared LANSubnets, returning every overlap
 // found. Malformed CIDRs are skipped rather than erroring here;
 // normalizeLANSubnets is the place that rejects those.
 func (inv *Inventory) SubnetConflicts(excludeSiteID string, subnets []string) []Conflict {

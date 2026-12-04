@@ -1,6 +1,9 @@
 package passwordauth
 
-import "fmt"
+import (
+	"fmt"
+	"html"
+)
 
 // loginPage renders a minimal, self-contained login form, no dependency
 // on internal/webui's templates (that package explicitly has "no opinion
@@ -10,10 +13,17 @@ import "fmt"
 // by importing it, small enough that duplicating a handful of CSS
 // variables is simpler than wiring a shared stylesheet across a package
 // boundary that otherwise has zero coupling.
-func loginPage(showError bool) string {
+const (
+	msgBadCredentials  = "Incorrect username or password."
+	msgTooManyAttempts = "Too many failed attempts. Try again later."
+)
+
+// loginPage renders the form with msg, one of the constants above, as an
+// error banner. An empty msg shows none.
+func loginPage(msg string) string {
 	errBanner := ""
-	if showError {
-		errBanner = `<div class="err">Incorrect username or password.</div>`
+	if msg != "" {
+		errBanner = `<div class="err">` + html.EscapeString(msg) + `</div>`
 	}
 	return fmt.Sprintf(`<!doctype html>
 <html>

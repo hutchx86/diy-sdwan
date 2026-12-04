@@ -266,7 +266,8 @@ func TestReconcile_MultipleSubnetsOnOneSite_BothSurviveRepeatedReconcile(t *test
 		t.Fatalf("expected 2 routes created (one per subnet), got %d: %+v", len(fc.routes), fc.routes)
 	}
 
-	// A second, third pass must not collapse the two routes into one, // this is exactly what broke live: the bug only showed up on a
+	// A second, third pass must not collapse the two routes into one:
+	// this is exactly what broke live: the bug only showed up on a
 	// *subsequent* reconcile, not the first creation.
 	for i := 0; i < 2; i++ {
 		if err := Reconcile(context.Background(), cf, inv, target); err != nil {

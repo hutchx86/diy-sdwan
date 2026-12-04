@@ -60,7 +60,8 @@ func (f *fakeClient) ListNetworkConf(context.Context, string) ([]unifi.NetworkCl
 // traffic actually lands, see firewallsync's package doc comment), no
 // local networks, so Reconcile always finds nothing to do and never
 // errors. webui's own tests are about the route-sync trigger path, not
-// firewallsync's own logic (that's covered in internal/firewallsync), // this just has to not panic or get in the way.
+// firewallsync's own logic (that's covered in internal/firewallsync):
+// this just has to not panic or get in the way.
 type fakeFirewallClient struct{}
 
 func (f *fakeFirewallClient) ListNetworks(context.Context, string) ([]unifi.NetworkOverview, error) {
@@ -247,7 +248,8 @@ func TestCreateSite_PersistsAndRedirects(t *testing.T) {
 func TestCreateSite_AcceptsMultipleLANSubnets(t *testing.T) {
 	srv, path := newTestServer(t, &site.Inventory{Topology: site.TopologyMesh, OverlayCIDR: site.DefaultOverlayCIDR}, nil)
 
-	// url.Values.Add appends, producing repeated "lanCIDR" form fields, // exactly what the "+ add another subnet" button produces client-side.
+	// url.Values.Add appends, producing repeated "lanCIDR" form fields:
+	// exactly what the "+ add another subnet" button produces client-side.
 	form := url.Values{"id": {"site-b"}, "name": {"Site B"}, "consoleAddr": {"10.0.0.9"}, "apiKey": {"secret"}, "role": {"spoke"}}
 	form.Add("lanCIDR", "10.0.9.0/24")
 	form.Add("lanCIDR", "10.0.10.0/24")

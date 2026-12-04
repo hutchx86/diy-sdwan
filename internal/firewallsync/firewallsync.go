@@ -241,7 +241,8 @@ func Reconcile(ctx context.Context, cf ClientFactory, inv *site.Inventory, targe
 		return nil
 	}
 	// A FRITZ!Box has no console API to push policies to; its firewall is
-	// whatever the AVM UI has. Handled as a remote tunnel source instead, // see firewallTunnelSources.
+	// whatever the AVM UI has. Handled as a remote tunnel source instead:
+	// see firewallTunnelSources.
 	if target.IsFritzbox() {
 		return nil
 	}

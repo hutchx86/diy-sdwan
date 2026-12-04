@@ -40,7 +40,8 @@ func NexthopRoute(name, destinationCIDR, nexthopIP string) Routing {
 	}
 }
 
-// InterfaceRoute builds a Routing bound directly to a local interface, // the correct route type for a WireGuard *client* tunnel. A WireGuard
+// InterfaceRoute builds a Routing bound directly to a local interface:
+// the correct route type for a WireGuard *client* tunnel. A WireGuard
 // interface is point-to-point with no ARP-resolvable nexthop, so a
 // "nexthop-route" (naming the hub's overlay IP as gateway) only worked
 // opportunistically: UniFi resolves such a

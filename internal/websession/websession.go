@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -82,7 +83,45 @@ func Parse(key []byte, cookieValue string) (Session, error) {
 	if s.Subject == "" || s.CSRF == "" || time.Now().After(s.Expiry) {
 		return Session{}, ErrInvalidSession
 	}
+	if isRevoked(s.CSRF) {
+		return Session{}, ErrInvalidSession
+	}
 	return s, nil
+}
+
+// revoked remembers logged-out sessions until they expire, keyed by their
+// CSRF token (random and unique per session), so a copied cookie stops
+// working at logout instead of at expiry. It lives in memory: a daemon
+// restart forgets it. Changing the session key ends every session.
+var revoked = struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+}{m: make(map[string]time.Time)}
+
+// Revoke makes Parse reject s from now until it expires. Expired entries
+// are pruned here, so the list only holds sessions that could still be used.
+func Revoke(s Session) {
+	if s.CSRF == "" {
+		return
+	}
+	now := time.Now()
+	revoked.mu.Lock()
+	defer revoked.mu.Unlock()
+	for k, exp := range revoked.m {
+		if now.After(exp) {
+			delete(revoked.m, k)
+		}
+	}
+	if now.Before(s.Expiry) {
+		revoked.m[s.CSRF] = s.Expiry
+	}
+}
+
+func isRevoked(csrf string) bool {
+	revoked.mu.Lock()
+	defer revoked.mu.Unlock()
+	_, ok := revoked.m[csrf]
+	return ok
 }
 
 // NewCSRFToken returns a fresh random token for a session.

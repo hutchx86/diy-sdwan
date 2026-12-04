@@ -219,8 +219,8 @@ command ID once, posts its result, and ignores redeliveries.
 <summary><b>Troubleshooting / FAQ</b></summary>
 
 **A console sync fails with a TLS error.** Stock consoles use a self-signed
-certificate. Pin it (web UI button or `sdwand pin-site`), point the site at a
-public certificate URL, or explicitly pass `-insecure-console-tls` on a path
+certificate. Pin it (web UI button or `sdwand pin-site`), point the site at an
+https URL serving its certificate, or explicitly pass `-insecure-console-tls` on a path
 you already trust.
 
 **A route exists but traffic doesn't flow.** The console's zone-based firewall
@@ -274,7 +274,9 @@ damage arising from its use.**
 Only `/auth/login` and `/auth/callback` sit outside the auth middleware.
 `/healthz`, `/metrics` and every UI or API route require a valid signed
 session, so there is no unauthenticated API surface. Logout is an
-authenticated POST with the CSRF token.
+authenticated POST with the CSRF token. It revokes the session, so a copy of
+the cookie stops working too. Revocations are held in memory and a restart
+forgets them; change the session key to end every session.
 
 State-changing requests must carry the session's CSRF token, which is signed
 into the session and included in every form. Session cookies are `HttpOnly`,
@@ -287,8 +289,11 @@ allowlist is configured. Set `-oidc-allowed-subjects` or
 `-oidc-allowed-emails`, and restrict the IdP application to the intended user
 or group.
 
-Password mode has no built-in login rate limiting or lockout. Put a rate limit
-at the reverse proxy or WAF, use a strong password, and keep the credentials
+Password mode allows 10 failed logins per client address in 15 minutes,
+then refuses further attempts from that address until the window ends.
+Behind a reverse proxy every client shares the proxy's address, so failed
+guesses can lock the operator out for that window; rate limit per client at
+the proxy if that matters. Use a strong password, and keep the credentials
 file mode `0600`. Terminate TLS in front of the web UI: the session cookie is
 `Secure`, so it will not work over plain HTTP.
 
