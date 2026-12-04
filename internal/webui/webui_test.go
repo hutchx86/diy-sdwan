@@ -1791,6 +1791,9 @@ func TestSettings_DefaultsToInventoryTopology(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `value="hub-and-spoke" selected`) {
 		t.Errorf("expected hub-and-spoke to be pre-selected; got:\n%s", rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), "mesh") {
+		t.Errorf("mesh must not be offered in the topology selector; got:\n%s", rec.Body.String())
+	}
 }
 
 func TestSettings_UpdatesTopology(t *testing.T) {

@@ -15,9 +15,8 @@
         <label for="topology">Mode</label>
         <select id="topology" name="topology">
           <option value="hub-and-spoke" {{if eq .Topology "hub-and-spoke"}}selected{{end}}>hub-and-spoke</option>
-          <option value="mesh" disabled {{if eq .Topology "mesh"}}selected{{end}}>mesh (not implemented)</option>
         </select>
-        <p class="hint"><strong>hub-and-spoke</strong> is the only working topology: every spoke tunnels into one hub, so spokes need no public IP or port forwarding. Mesh is modeled but has no per-pair config generator.</p>
+        <p class="hint"><strong>hub-and-spoke</strong> is the only supported topology: every spoke tunnels into one hub, so spokes need no public IP or port forwarding.</p>
       </div>
       <div class="actions"><button type="submit" class="primary">Save topology</button></div>
     </form>
