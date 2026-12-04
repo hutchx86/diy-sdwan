@@ -179,6 +179,46 @@ func TestApplySwitchesShadowChainsAtomically(t *testing.T) {
 	}
 }
 
+func TestApplyEmptyRulesClearsPreviousSet(t *testing.T) {
+	fw := newFakeIPTables()
+	r := Reconciler{Iface: "wg0", Runner: fw.run}
+	ctx := context.Background()
+
+	if err := r.Apply(ctx, []Rule{{Source: "10.0.1.0/24", Dest: "10.0.2.0/24"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Apply(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fw.chains[Chain], []string{"-j " + rulesB}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("dispatcher = %v, want %v", got, want)
+	}
+	if got := fw.chains[rulesB]; len(got) != 0 {
+		t.Errorf("%s = %v, want it empty", rulesB, got)
+	}
+	if got := fw.chains[rulesA]; len(got) != 0 {
+		t.Errorf("%s = %v, want the old set flushed", rulesA, got)
+	}
+}
+
+func TestDesiredDisabledPeerIsEgressOnly(t *testing.T) {
+	inv := inventory()
+	inv.Sites[1].DisabledPeers = []string{"b"} // a -> b only
+
+	rules, err := Desired(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasRule(rules, Rule{Source: "10.0.1.0/24", Dest: "10.0.2.0/24"}) {
+		t.Fatalf("expected a rule dropping a -> b, got %+v", rules)
+	}
+	for _, r := range rules {
+		if r.Source == "10.0.2.0/24" || r.Source == "10.100.0.3/32" {
+			t.Errorf("disabling a -> b must not drop b's traffic back: %+v", r)
+		}
+	}
+}
+
 func TestApplyFailureLeavesPreviousChainLive(t *testing.T) {
 	fw := newFakeIPTables()
 	r := Reconciler{Iface: "wg0", Runner: fw.run}
