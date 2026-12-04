@@ -565,6 +565,56 @@ func TestRunAcceptedThenStops(t *testing.T) {
 	}
 }
 
+func TestRunReportsOutageAfterFailure(t *testing.T) {
+	const key = "diyo_test_secret"
+	var calls atomic.Int32
+	var bodies []Report
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var report Report
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &report)
+		bodies = append(bodies, report)
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		Endpoint:   srv.URL + "/api/v1/report",
+		Key:        key,
+		Interval:   10 * time.Millisecond,
+		CAFile:     writeTestCA(t, srv),
+		Timeout:    2 * time.Second,
+		OutagePath: filepath.Join(t.TempDir(), "reporter-outage.json"),
+		logf:       func(string, ...any) {},
+	}
+	waits := 0
+	cfg.sleep = func(_ context.Context, _ time.Duration) bool {
+		waits++
+		return waits == 1
+	}
+
+	Run(context.Background(), cfg, func() Report {
+		return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+	})
+	if len(bodies) != 2 {
+		t.Fatalf("requests = %d, want 2", len(bodies))
+	}
+	if bodies[0].Outage != nil {
+		t.Fatal("first report should not carry an outage")
+	}
+	if bodies[1].Outage == nil || bodies[1].Outage.Failures != 1 ||
+		bodies[1].Outage.LastError == "" || bodies[1].Outage.Start.IsZero() {
+		t.Fatalf("second report outage = %+v", bodies[1].Outage)
+	}
+	if _, err := os.Stat(cfg.OutagePath); !os.IsNotExist(err) {
+		t.Fatalf("outage state still exists: %v", err)
+	}
+}
+
 func TestRunUnauthorizedDoesNotLogKey(t *testing.T) {
 	const key = "diyo_secret_value"
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

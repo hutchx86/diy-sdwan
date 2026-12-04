@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,6 +68,16 @@ type Report struct {
 	States       []State  `json:"states,omitempty"`
 	Entities     []Entity `json:"entities,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	Outage       *Outage  `json:"outage,omitempty"`
+}
+
+// Outage describes a period in which reports could not be delivered.
+type Outage struct {
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
+	Failures  int       `json:"failures"`
+	LastError string    `json:"last_error,omitempty"`
+	Restarted bool      `json:"restarted,omitempty"`
 }
 
 // Instance describes the daemon. Adopted is omitted: sdwand is not adopted by
@@ -196,6 +207,9 @@ type Config struct {
 	Interval time.Duration
 	CAFile   string
 	Timeout  time.Duration
+	// OutagePath persists the current relay outage across restarts. Empty
+	// keeps it in memory only.
+	OutagePath string
 
 	logf  func(format string, args ...any)
 	sleep func(ctx context.Context, d time.Duration) bool
@@ -334,6 +348,69 @@ func NewHTTPClient(caFile string, timeout time.Duration) (*http.Client, error) {
 	return Config{CAFile: caFile, Timeout: timeout}.client()
 }
 
+type outageState struct {
+	Start     time.Time `json:"start"`
+	Failures  int       `json:"failures"`
+	LastError string    `json:"last_error,omitempty"`
+	Restarted bool      `json:"restarted,omitempty"`
+}
+
+func loadOutage(path string) (*outageState, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var state outageState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, err
+	}
+	if state.Start.IsZero() {
+		return nil, nil
+	}
+	return &state, nil
+}
+
+func saveOutage(path string, state *outageState) error {
+	if path == "" {
+		return nil
+	}
+	if state == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".reporter-outage-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
 // Run posts a report immediately, then on the configured interval until ctx
 // is cancelled. Failures back off without printing the key or the payload.
 func Run(ctx context.Context, cfg Config, snapshot func() Report) {
@@ -361,10 +438,47 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 	}
 	logf("reporter: posting to %s every %s", safeEndpoint(cfg.Endpoint), interval)
 
+	outage, err := loadOutage(cfg.OutagePath)
+	if err != nil {
+		logf("reporter: reading outage state: %v", err)
+	}
+	if outage != nil {
+		outage.Restarted = true
+		if err := saveOutage(cfg.OutagePath, outage); err != nil {
+			logf("reporter: saving outage state: %v", err)
+		}
+	}
+	recordFailure := func(text string) {
+		if outage == nil {
+			outage = &outageState{Start: time.Now().UTC()}
+		}
+		outage.Failures++
+		outage.LastError = truncate(redact(text, cfg.Key), 300)
+		if err := saveOutage(cfg.OutagePath, outage); err != nil {
+			logf("reporter: saving outage state: %v", err)
+		}
+	}
+	clearOutage := func() {
+		if outage == nil {
+			return
+		}
+		outage = nil
+		if err := saveOutage(cfg.OutagePath, nil); err != nil {
+			logf("reporter: clearing outage state: %v", err)
+		}
+	}
+
 	backoff := minBackoff
 	accepted := false
 	for {
-		body, err := json.Marshal(snapshot())
+		report := snapshot()
+		if outage != nil {
+			report.Outage = &Outage{
+				Start: outage.Start, End: time.Now().UTC(), Failures: outage.Failures,
+				LastError: outage.LastError, Restarted: outage.Restarted,
+			}
+		}
+		body, err := json.Marshal(report)
 		if err != nil {
 			logf("reporter: encoding report: %v", err)
 			if !sleep(ctx, interval) {
@@ -389,6 +503,7 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 			}
 			accepted = false
 			logf("reporter: POST failed: %s", redact(err.Error(), cfg.Key))
+			recordFailure(err.Error())
 			wait = jitter(backoff)
 			backoff = nextBackoff(backoff)
 		case res.Status == http.StatusAccepted:
@@ -396,6 +511,7 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 				logf("reporter: report accepted")
 				accepted = true
 			}
+			clearOutage()
 			backoff = minBackoff
 			wait = interval
 		case res.Status == http.StatusUnauthorized:
@@ -421,6 +537,11 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 			wait = jitter(backoff)
 			logf("reporter: report failed: HTTP %d %s; retrying in %s",
 				res.Status, res.describe(cfg.Key), wait)
+			detail := res.describe(cfg.Key)
+			if detail == "" {
+				detail = fmt.Sprintf("HTTP %d", res.Status)
+			}
+			recordFailure(detail)
 			backoff = nextBackoff(backoff)
 		}
 		if !sleep(ctx, wait) {

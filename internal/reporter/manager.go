@@ -205,6 +205,9 @@ func (m *Manager) restartLocked() {
 	ctx, cancel := context.WithCancel(m.parent)
 	m.cancel = cancel
 	cfg := m.cfg
+	if cfg.OutagePath == "" && m.path != "" {
+		cfg.OutagePath = filepath.Join(filepath.Dir(m.path), "reporter-outage.json")
+	}
 	if cfg.logf == nil {
 		cfg.logf = m.logf
 	}
