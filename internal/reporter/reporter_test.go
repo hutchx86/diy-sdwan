@@ -168,6 +168,9 @@ func TestBuild_ReportShape(t *testing.T) {
 	if got := mustState(t, siteA.States, "exposure").Value; got != "restricted" {
 		t.Errorf("site-a exposure = %v", got)
 	}
+	if got, _ := mustState(t, siteA.States, "exposure_json").Value.(string); !strings.Contains(got, `"siteId":"site-b"`) {
+		t.Errorf("site-a exposure_json = %v", got)
+	}
 	if got := mustState(t, siteA.States, "console_cert_url").Value; got != "https://console.example/cert.pem" {
 		t.Errorf("site-a console_cert_url = %v", got)
 	}

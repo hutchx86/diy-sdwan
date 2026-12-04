@@ -761,6 +761,13 @@ func siteEntity(in Input, s site.Site, peers map[string]wgstats.PeerStats, now t
 		State{Key: "disabled_peers", Label: "Disabled peers", Value: strings.Join(s.DisabledPeers, ", "), Severity: disabledSeverity},
 		State{Key: "exposure", Label: "Exposure", Value: exposureSummary(s.Exposure), Severity: "info"},
 	)
+	if s.Exposure != nil {
+		if raw, err := json.Marshal(s.Exposure); err == nil {
+			e.States = append(e.States, State{
+				Key: "exposure_json", Label: "Exposure policy", Value: string(raw), Severity: "info",
+			})
+		}
+	}
 	if s.ConsoleCertURL != "" {
 		e.States = append(e.States, State{
 			Key: "console_cert_url", Label: "Console certificate URL", Value: s.ConsoleCertURL, Severity: "info",
