@@ -1755,6 +1755,12 @@ type topologyView struct {
 	Topology    site.Topology
 	Unsupported bool // true when Topology isn't hub-and-spoke, star view only makes sense there
 	HasHub      bool
+	// SiteCount includes the hub; SpokeCount and the status counts are
+	// used by the overview KPI strip.
+	SiteCount      int
+	SpokeCount     int
+	HealthyCount   int
+	AttentionCount int
 	// MinX/MinY/Width/Height are the SVG viewBox, cropped to the drawn
 	// content (nodes + captions) so the map fills its box instead of leaving
 	// the empty corners of a padded square.
@@ -1792,16 +1798,16 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	view := topologyView{Topology: inv.Topology}
+	view := topologyView{Topology: inv.Topology, SiteCount: len(inv.Sites)}
 	if inv.Topology != site.TopologyHubSpoke {
 		view.Unsupported = true
-		s.render(w, r, topologyTmpl, map[string]any{"Title": "topology", "View": view, "ThroughputPollMillis": throughputPollMillis})
+		s.render(w, r, topologyTmpl, map[string]any{"Title": "overview", "View": view, "ThroughputPollMillis": throughputPollMillis})
 		return
 	}
 
 	hub := inv.Hub()
 	if hub == nil {
-		s.render(w, r, topologyTmpl, map[string]any{"Title": "topology", "View": view, "ThroughputPollMillis": throughputPollMillis})
+		s.render(w, r, topologyTmpl, map[string]any{"Title": "overview", "View": view, "ThroughputPollMillis": throughputPollMillis})
 		return
 	}
 	view.HasHub = true
@@ -1812,6 +1818,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 			spokes = append(spokes, st)
 		}
 	}
+	view.SpokeCount = len(spokes)
 
 	// One sample covers both the per-spoke node captions and the hub-wide
 	// total. Best-effort and non-fatal: a stats failure shouldn't take down
@@ -1884,8 +1891,10 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		if known {
 			if statusRecord.OK {
 				class = "ok"
+				view.HealthyCount++
 			} else {
 				class = "fail"
+				view.AttentionCount++
 			}
 		}
 
@@ -1924,7 +1933,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	view.Width = (box.maxX - box.minX) + 2*mapPad
 	view.Height = (box.maxY - box.minY) + 2*mapPad
 
-	s.render(w, r, topologyTmpl, map[string]any{"Title": "topology", "View": view, "ThroughputPollMillis": throughputPollMillis})
+	s.render(w, r, topologyTmpl, map[string]any{"Title": "overview", "View": view, "ThroughputPollMillis": throughputPollMillis})
 }
 
 func displayName(s site.Site) string {

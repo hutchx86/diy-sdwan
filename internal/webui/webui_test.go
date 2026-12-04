@@ -787,15 +787,15 @@ func TestSetTheme_RejectsUnknownAccent(t *testing.T) {
 func TestRender_AccentFromCookie(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 
-	// Default (no cookie) is green.
+	// Default (no cookie) is indigo, matching diy-port and diy-key.
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites", nil))
-	if body := rec.Body.String(); !strings.Contains(body, `class="theme-green"`) {
-		t.Errorf("expected the default green theme; got:\n%s", body)
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/settings", nil))
+	if body := rec.Body.String(); !strings.Contains(body, `class="theme-indigo"`) {
+		t.Errorf("expected the default indigo theme; got:\n%s", body)
 	}
 
 	// A cookie overrides it, and the picker marks that swatch selected.
-	req := httptest.NewRequest(http.MethodGet, "/sites", nil)
+	req := httptest.NewRequest(http.MethodGet, "/settings", nil)
 	req.AddCookie(&http.Cookie{Name: accentCookie, Value: "indigo"})
 	rec = httptest.NewRecorder()
 	srv.Routes().ServeHTTP(rec, req)
