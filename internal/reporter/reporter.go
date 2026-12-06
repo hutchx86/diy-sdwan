@@ -46,6 +46,7 @@ const (
 
 	maxReportBytes = 256 << 10
 	maxErrorBytes  = 4 << 10
+	maxSamples     = 480
 
 	defaultInterval     = 30 * time.Second
 	defaultTimeout      = 10 * time.Second
@@ -69,6 +70,14 @@ type Report struct {
 	Entities     []Entity `json:"entities,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 	Outage       *Outage  `json:"outage,omitempty"`
+	Samples      []Sample `json:"samples,omitempty"`
+}
+
+// Sample is one buffered metric reading sent after a delivery outage. The
+// orchestrator inserts it at CollectedAt so the chart fills the gap.
+type Sample struct {
+	CollectedAt string             `json:"collected_at"`
+	Metrics     map[string]float64 `json:"metrics"`
 }
 
 // Outage describes a period in which reports could not be delivered.
@@ -197,6 +206,28 @@ func Build(in Input) Report {
 	r.Entities = buildEntities(in, now)
 	r.Capabilities = in.Capabilities
 	return r
+}
+
+// sampleMetrics keeps only numeric readings for the backfill buffer.
+func sampleMetrics(report Report) map[string]float64 {
+	out := make(map[string]float64, len(report.Metrics))
+	for _, metric := range report.Metrics {
+		switch value := metric.Value.(type) {
+		case float64:
+			out[metric.Key] = value
+		case float32:
+			out[metric.Key] = float64(value)
+		case int:
+			out[metric.Key] = float64(value)
+		case int64:
+			out[metric.Key] = float64(value)
+		case json.Number:
+			if number, err := value.Float64(); err == nil {
+				out[metric.Key] = number
+			}
+		}
+	}
+	return out
 }
 
 // Config is the reporter's runtime configuration. The exported fields are the
@@ -470,12 +501,22 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 
 	backoff := minBackoff
 	accepted := false
+	var samples []Sample
 	for {
 		report := snapshot()
 		if outage != nil {
 			report.Outage = &Outage{
 				Start: outage.Start, End: time.Now().UTC(), Failures: outage.Failures,
 				LastError: outage.LastError, Restarted: outage.Restarted,
+			}
+		}
+		if metrics := sampleMetrics(report); len(metrics) > 0 {
+			samples = append(samples, Sample{CollectedAt: report.CollectedAt, Metrics: metrics})
+			if len(samples) > maxSamples {
+				samples = samples[len(samples)-maxSamples:]
+			}
+			if len(samples) > 1 {
+				report.Samples = append([]Sample(nil), samples[:len(samples)-1]...)
 			}
 		}
 		body, err := json.Marshal(report)
@@ -512,6 +553,7 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 				accepted = true
 			}
 			clearOutage()
+			samples = nil
 			backoff = minBackoff
 			wait = interval
 		case res.Status == http.StatusUnauthorized:
