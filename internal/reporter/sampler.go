@@ -58,11 +58,14 @@ func (r *sampleRing) dropThrough(at string) {
 	r.samples = kept
 }
 
-func (r *sampleRing) start(ctx context.Context, interval time.Duration, collect func() Sample) {
+func (r *sampleRing) start(ctx context.Context, interval time.Duration, collect func() Sample) func() {
 	if interval <= 0 {
-		return
+		return func() {}
 	}
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -74,6 +77,22 @@ func (r *sampleRing) start(ctx context.Context, interval time.Duration, collect 
 			}
 		}
 	}()
+	return wg.Wait
+}
+
+func (r *sampleRing) clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.samples = nil
+}
+
+// prune drops samples outside the orchestrator's accepted window. The server
+// rejects a report containing a sample older than seven days or more than
+// five minutes ahead of the report time.
+func (r *sampleRing) prune(at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.samples = filterSamples(r.samples, at)
 }
 
 // mergeSamples combines the report loop's local samples with the independent
@@ -104,6 +123,28 @@ func mergeSamples(local, extra []Sample, before string) []Sample {
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CollectedAt < out[j].CollectedAt })
 	if len(out) > maxSamples {
 		out = out[len(out)-maxSamples:]
+	}
+	return out
+}
+
+const (
+	maxSampleAge   = 7 * 24 * time.Hour
+	maxSampleAhead = 5 * time.Minute
+)
+
+// filterSamples keeps only readings the orchestrator will accept for a report
+// collected at at. A sample with an unparseable timestamp is dropped.
+func filterSamples(samples []Sample, at time.Time) []Sample {
+	out := samples[:0]
+	for _, sample := range samples {
+		t, err := time.Parse(time.RFC3339Nano, sample.CollectedAt)
+		if err != nil || len(sample.Metrics) == 0 {
+			continue
+		}
+		if t.Before(at.Add(-maxSampleAge)) || t.After(at.Add(maxSampleAhead)) {
+			continue
+		}
+		out = append(out, sample)
 	}
 	return out
 }

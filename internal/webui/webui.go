@@ -674,6 +674,27 @@ func validateAdvertisedEndpoint(raw string) error {
 	if strings.TrimSpace(host) == "" {
 		return fmt.Errorf("advertised endpoint must include a host")
 	}
+	if net.ParseIP(host) == nil {
+		name := strings.TrimSuffix(host, ".")
+		if name == "" || len(name) > 253 || strings.ContainsAny(name, " \t\r\n/\\@") {
+			return fmt.Errorf("advertised endpoint host is not valid")
+		}
+		for _, label := range strings.Split(name, ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return fmt.Errorf("advertised endpoint host is not valid")
+			}
+			for _, r := range label {
+				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-') {
+					return fmt.Errorf("advertised endpoint host is not valid")
+				}
+			}
+		}
+	}
+	for _, r := range portStr {
+		if r < '0' || r > '9' {
+			return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
+		}
+	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
 		return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
@@ -770,7 +791,11 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 	s.syncAllSpokes(r.Context(), inv)
 	s.reapplyHubWG(r.Context(), inv)
 
-	http.Redirect(w, r, "/sites/"+id+"/wgconf", http.StatusFound)
+	dest := "/sites/" + id + "/wgconf"
+	if len(inv.Warnings) > 0 {
+		dest += "?notice=" + url.QueryEscape(strings.Join(inv.Warnings, "; "))
+	}
+	http.Redirect(w, r, dest, http.StatusFound)
 }
 
 // deleteConfirmWord is what the operator must type (exactly) on the delete
@@ -856,17 +881,23 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 	// A FRITZ!Box has no console to clean up on, its config is a manual
 	// import and its routes/firewall live in the AVM UI, not something this
 	// sdwand ever pushed.
+	//
+	// The inventory is already committed, so cleanup must not be cancelled
+	// by a client disconnect: there is no future sync that could rediscover
+	// the removed site.
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
 	if removed.IsUniFi() {
-		if err := routesync.Cleanup(r.Context(), s.ClientFactory, removed); err != nil {
+		if err := routesync.Cleanup(cleanupCtx, s.ClientFactory, removed); err != nil {
 			log.Printf("webui: cleaning up routes for deleted site %q: %v", id, err)
 		}
-		if err := firewallsync.Cleanup(r.Context(), s.FirewallClientFactory, removed); err != nil {
+		if err := firewallsync.Cleanup(cleanupCtx, s.FirewallClientFactory, removed); err != nil {
 			log.Printf("webui: cleaning up firewall policies for deleted site %q: %v", id, err)
 		}
 	}
 
-	s.syncAllSpokes(r.Context(), inv)
-	s.reapplyHubWG(r.Context(), inv)
+	s.syncAllSpokes(cleanupCtx, inv)
+	s.reapplyHubWG(cleanupCtx, inv)
 
 	http.Redirect(w, r, "/sites", http.StatusFound)
 }
@@ -943,6 +974,9 @@ func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
 	data := s.siteDetailData(r, inv, target)
 	if e := r.URL.Query().Get("cert_error"); e != "" {
 		data["CertError"] = e
+	}
+	if notice := r.URL.Query().Get("notice"); notice != "" {
+		data["Notice"] = notice
 	}
 	s.render(w, r, wgconfTmpl, data)
 }
@@ -1387,6 +1421,7 @@ type reporterView struct {
 	KeySet          bool
 	ReadOnly        bool
 	Error           string
+	LastError       string
 	// HTTPPolicy is "never", "private" or "any".
 	HTTPPolicy string
 }
@@ -1409,6 +1444,7 @@ func (s *Server) reporterView(errMsg string) *reporterView {
 		KeySet:          st.KeySet,
 		ReadOnly:        st.ReadOnly,
 		Error:           st.Error,
+		LastError:       st.LastError,
 		HTTPPolicy:      st.HTTPPolicy.String(),
 	}
 	if errMsg != "" {

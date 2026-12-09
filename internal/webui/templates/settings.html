@@ -10,6 +10,7 @@
 <section class="panel">
   <div class="panel-head"><h2>Orchestrator reporter</h2><span class="right">{{if .Enabled}}enabled{{else}}disabled{{end}}</span></div>
   {{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
+  {{if .LastError}}<div class="banner fail">Last report: {{.LastError}}</div>{{end}}
   {{if .ReadOnly}}
     <p class="hint">Configured by the service environment (<code>DIY_ORCHESTRATOR_*</code>). Change it there and restart; the web UI cannot override it.</p>
     <dl>
@@ -81,7 +82,7 @@
       </div>
     </form>
   {{end}}
-  {{with .ControlLoop}}<dl><dt>Control loop</dt><dd>{{if .Running}}polling {{.Endpoint}}{{else}}off{{end}}</dd></dl>{{end}}
+  {{with .ControlLoop}}<dl><dt>Control loop</dt><dd>{{if .Running}}polling {{.Endpoint}}{{else}}off{{end}}</dd>{{if .Error}}<dt>Error</dt><dd>{{.Error}}</dd>{{end}}{{if .LastError}}<dt>Last error</dt><dd>{{.LastError}}</dd>{{end}}</dl>{{end}}
   <p class="hint">Changes to this key or to the report endpoint apply to the control loop at once.</p>
 </section>
 

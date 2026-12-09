@@ -150,14 +150,18 @@ func CertFingerprint(cert *x509.Certificate) string {
 // proposal to verify out-of-band, not as proof. See the `pin-site` command.
 func FetchCertFingerprint(ctx context.Context, addr string) (string, error) {
 	dialer := &net.Dialer{Timeout: defaultTimeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", ensurePort(addr, "443"), &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, // fetching the cert to pin it, not trusting it yet
-	})
+	raw, err := dialer.DialContext(ctx, "tcp", ensurePort(addr, "443"))
 	if err != nil {
 		return "", fmt.Errorf("unifi: fetching certificate from %s: %w", addr, err)
 	}
+	conn := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // fetching the cert to pin it, not trusting it yet
+	})
 	defer conn.Close()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return "", fmt.Errorf("unifi: fetching certificate from %s: %w", addr, err)
+	}
 	certs := conn.ConnectionState().PeerCertificates
 	if len(certs) == 0 {
 		return "", fmt.Errorf("unifi: %s presented no certificate", addr)

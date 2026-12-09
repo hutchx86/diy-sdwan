@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -207,6 +208,7 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	}
 	hostname, _ := os.Hostname()
 	wgErrLogged := false
+	certCache := newCertStatusCache(time.Minute)
 	snapshot := func() reporter.Report {
 		in := reporter.Input{
 			Now:          time.Now(),
@@ -223,7 +225,7 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 		in.Status = tracker.All()
 		in.Drift = driftTracker.Get()
 		in.Capabilities = uiServer.ControlCapabilities()
-		in.CertStatus = certStatuses(ctx, inv, uiServer.PinCert)
+		in.CertStatus = certCache.get(ctx, inv, uiServer.PinCert)
 		if sampler != nil {
 			stats, rates, err := sampler.Sample(ctx)
 			if err != nil {
@@ -298,5 +300,39 @@ func certStatuses(ctx context.Context, inv *site.Inventory, fetch func(context.C
 			out[st.ID] = "changed"
 		}
 	}
+	return out
+}
+
+type certStatusCache struct {
+	mu     sync.Mutex
+	ttl    time.Duration
+	at     time.Time
+	status map[string]string
+}
+
+func newCertStatusCache(ttl time.Duration) *certStatusCache {
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	return &certStatusCache{ttl: ttl}
+}
+
+func (c *certStatusCache) get(ctx context.Context, inv *site.Inventory, fetch func(context.Context, string) (string, error)) map[string]string {
+	c.mu.Lock()
+	if c.status != nil && time.Since(c.at) < c.ttl {
+		out := make(map[string]string, len(c.status))
+		for k, v := range c.status {
+			out[k] = v
+		}
+		c.mu.Unlock()
+		return out
+	}
+	c.mu.Unlock()
+
+	out := certStatuses(ctx, inv, fetch)
+	c.mu.Lock()
+	c.at = time.Now()
+	c.status = out
+	c.mu.Unlock()
 	return out
 }

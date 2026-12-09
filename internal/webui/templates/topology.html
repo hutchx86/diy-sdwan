@@ -8,7 +8,7 @@
 </div>
 {{$v := .View}}
 {{if $v.Unsupported}}
-<div class="banner fail">Star view needs hub-and-spoke topology (currently: {{$v.Topology}}). <a class="link" href="/settings">Change topology</a>.</div>
+<div class="banner fail">Star view needs hub-and-spoke topology (currently: {{$v.Topology}}).</div>
 {{else if not $v.HasHub}}
 <div class="banner fail">No hub site yet - <a class="link" href="/sites/new">add one</a> to see the star view.</div>
 {{else}}

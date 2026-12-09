@@ -209,6 +209,20 @@ func Build(in Input) Report {
 	return r
 }
 
+// trimReportSamples drops the oldest samples until the encoded report fits
+// max bytes. It returns the number kept; the caller is expected to discard
+// the unsent buffer so the same body is not rebuilt forever.
+func trimReportSamples(report *Report, max int) int {
+	for len(report.Samples) > 0 {
+		body, err := json.Marshal(report)
+		if err == nil && len(body) <= max {
+			return len(report.Samples)
+		}
+		report.Samples = report.Samples[1:]
+	}
+	return 0
+}
+
 // sampleMetrics keeps only numeric readings for the backfill buffer.
 func sampleMetrics(report Report) map[string]float64 {
 	out := make(map[string]float64, len(report.Metrics))
@@ -248,6 +262,9 @@ type Config struct {
 	// Wake, when set, cuts the interval wait short so the agent can report
 	// immediately after an orchestrator.retry command.
 	Wake <-chan struct{}
+	// status receives the latest delivery outcome for the settings page. An
+	// empty string means the last attempt succeeded.
+	status func(string)
 
 	logf  func(format string, args ...any)
 	sleep func(ctx context.Context, d time.Duration) bool
@@ -499,11 +516,14 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 	}
 	if sampleInterval >= time.Second {
 		samplerCtx, cancelSampler := context.WithCancel(ctx)
-		defer cancelSampler()
-		sampler.start(samplerCtx, sampleInterval, func() Sample {
+		stopSampler := sampler.start(samplerCtx, sampleInterval, func() Sample {
 			report := safeSnapshot()
 			return Sample{CollectedAt: report.CollectedAt, Metrics: sampleMetrics(report)}
 		})
+		// Builtin defers run LIFO: the last registered runs first, so cancel
+		// the sampler and then wait for it to exit.
+		defer stopSampler()
+		defer cancelSampler()
 	}
 
 	// sleepOrWake honours the Wake channel when the manager supplied one; the
@@ -556,6 +576,11 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 			logf("reporter: clearing outage state: %v", err)
 		}
 	}
+	setStatus := func(message string) {
+		if cfg.status != nil {
+			cfg.status(redact(message, cfg.Key))
+		}
+	}
 
 	backoff := minBackoff
 	accepted := false
@@ -568,6 +593,11 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 				LastError: outage.LastError, Restarted: outage.Restarted,
 			}
 		}
+		reportAt, atErr := time.Parse(time.RFC3339Nano, report.CollectedAt)
+		if atErr == nil {
+			samples = filterSamples(samples, reportAt)
+			sampler.prune(reportAt)
+		}
 		if metrics := sampleMetrics(report); len(metrics) > 0 {
 			samples = append(samples, Sample{CollectedAt: report.CollectedAt, Metrics: metrics})
 			if len(samples) > maxSamples {
@@ -575,6 +605,9 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 			}
 		}
 		report.Samples = mergeSamples(samples, sampler.snapshotBefore(report.CollectedAt), report.CollectedAt)
+		if atErr == nil {
+			report.Samples = filterSamples(report.Samples, reportAt)
+		}
 		body, err := json.Marshal(report)
 		if err != nil {
 			logf("reporter: encoding report: %v", err)
@@ -584,11 +617,21 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 			continue
 		}
 		if len(body) > maxReportBytes {
-			logf("reporter: report is %d bytes, over the %d-byte limit; not sending", len(body), maxReportBytes)
-			if !sleepOrWake(interval) {
-				return
+			kept := trimReportSamples(&report, maxReportBytes)
+			samples = nil
+			sampler.clear()
+			body, err = json.Marshal(report)
+			if err != nil {
+				logf("reporter: encoding trimmed report: %v", err)
+				if !sleepOrWake(interval) {
+					return
+				}
+				continue
 			}
-			continue
+			logf("reporter: report trimmed to %d newest samples to fit %d bytes", kept, maxReportBytes)
+			if len(body) > maxReportBytes {
+				logf("reporter: report is still %d bytes without room for samples", len(body))
+			}
 		}
 
 		res, err := postOnce(ctx, client, cfg.Endpoint, cfg.HTTPPolicy, cfg.Key, body)
@@ -601,6 +644,7 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 			accepted = false
 			logf("reporter: POST failed: %s", redact(err.Error(), cfg.Key))
 			recordFailure(err.Error())
+			setStatus("POST failed: " + err.Error())
 			wait = jitter(backoff)
 			backoff = nextBackoff(backoff)
 		case res.Status == http.StatusAccepted:
@@ -609,6 +653,7 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 				accepted = true
 			}
 			clearOutage()
+			setStatus("")
 			samples = nil
 			sampler.dropThrough(report.CollectedAt)
 			backoff = minBackoff
@@ -616,6 +661,7 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 		case res.Status == http.StatusUnauthorized:
 			accepted = false
 			logf("reporter: report rejected (401): the key is revoked or expired; retrying in %s", unauthorizedBackoff)
+			setStatus("report rejected: key revoked or expired")
 			wait = unauthorizedBackoff
 		case res.Status == http.StatusTooManyRequests:
 			accepted = false
@@ -624,11 +670,13 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 				wait = unauthorizedBackoff
 			}
 			logf("reporter: rate limited (429); retrying in %s", wait)
+			setStatus("report rate limited")
 		case res.Status == http.StatusUnprocessableEntity:
 			accepted = false
 			wait = invalidBackoff
 			logf("reporter: integration not installed (422 %s); not resending unchanged; retrying in %s",
 				res.describe(cfg.Key), wait)
+			setStatus("report rejected: integration not installed")
 		case res.Status == http.StatusServiceUnavailable:
 			accepted = false
 			wait = res.RetryAfter
@@ -637,12 +685,24 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 			}
 			logf("reporter: integration not loaded (503 %s); retrying in %s",
 				res.describe(cfg.Key), wait)
+			setStatus("report paused: integration not loaded")
 		case res.Status == http.StatusBadRequest ||
 			res.Status == http.StatusConflict ||
 			res.Status == http.StatusRequestEntityTooLarge:
 			accepted = false
-			logf("reporter: report rejected: HTTP %d %s; not resending unchanged; retrying in %s",
+			// The rejected body may contain a poisoned or oversized sample.
+			// Discard the backfill so the next attempt carries the current
+			// report only instead of resending the same failure forever.
+			samples = nil
+			sampler.clear()
+			detail := res.describe(cfg.Key)
+			if detail == "" {
+				detail = fmt.Sprintf("HTTP %d", res.Status)
+			}
+			logf("reporter: report rejected: HTTP %d %s; dropping backfill and retrying in %s",
 				res.Status, res.describe(cfg.Key), invalidBackoff)
+			recordFailure(detail)
+			setStatus("report rejected, backfill dropped: " + detail)
 			wait = invalidBackoff
 		default:
 			accepted = false
@@ -654,6 +714,7 @@ func Run(ctx context.Context, cfg Config, snapshot func() Report) {
 				detail = fmt.Sprintf("HTTP %d", res.Status)
 			}
 			recordFailure(detail)
+			setStatus("report failed: " + detail)
 			backoff = nextBackoff(backoff)
 		}
 		if !sleepOrWake(wait) {

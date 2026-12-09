@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hutchx86/diy-sdwan/internal/reporter"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 )
 
@@ -35,7 +36,7 @@ func TestControlCapabilities(t *testing.T) {
 func TestControlSetEndpoint(t *testing.T) {
 	srv, path := newTestServer(t, hubSpokeInventory(), nil)
 	_, err := srv.ExecuteControl(context.Background(), "endpoint.set", map[string]any{
-		"site_id":  "site-a",
+		"site_id":  "hub",
 		"endpoint": "vpn.example.com:51820",
 	})
 	if err != nil {
@@ -45,8 +46,13 @@ func TestControlSetEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := inv.Find("site-a").WireGuard.AdvertisedEndpoint; got != "vpn.example.com:51820" {
+	if got := inv.Find("hub").WireGuard.AdvertisedEndpoint; got != "vpn.example.com:51820" {
 		t.Fatalf("advertised endpoint = %q", got)
+	}
+	if _, err := srv.ExecuteControl(context.Background(), "endpoint.set", map[string]any{
+		"site_id": "site-a", "endpoint": "vpn.example.com:51820",
+	}); err == nil {
+		t.Fatal("endpoint.set on a spoke should be rejected")
 	}
 }
 
@@ -120,6 +126,7 @@ func TestControlUpdateExposureJSON(t *testing.T) {
 	inv.Sites = append(inv.Sites, site.Site{
 		ID: "site-b", Name: "Site B", Role: site.RoleSpoke,
 		LANSubnets: []string{"10.0.2.0/24"},
+		WireGuard:  site.WireGuardConfig{OverlayIP: "10.100.0.3/32"},
 	})
 	srv, path := newTestServer(t, inv, nil)
 	_, err := srv.ExecuteControl(context.Background(), "site.update", map[string]any{
@@ -163,7 +170,7 @@ func TestControlRetryActionUsesTheReporter(t *testing.T) {
 		t.Fatalf("retry advertised without a reporter: %s", caps)
 	}
 
-	rep := &fakeReporter{}
+	rep := &fakeReporter{status: reporter.Status{Enabled: true}}
 	srv.Reporter = rep
 	caps = strings.Join(srv.ControlCapabilities(), " ")
 	if !strings.Contains(caps, "orchestrator.retry") {
@@ -205,5 +212,16 @@ func TestSettingsRetryReporterRoute(t *testing.T) {
 	srv.Routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("retry without a reporter = %d, want 503", rec.Code)
+	}
+}
+
+func TestControlSetEndpointRejectsMalformedValues(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	for _, endpoint := range []string{"bad host:51820", "vpn.example.com", "vpn.example.com:70000"} {
+		if _, err := srv.ExecuteControl(context.Background(), "endpoint.set", map[string]any{
+			"site_id": "hub", "endpoint": endpoint,
+		}); err == nil {
+			t.Errorf("endpoint.set(%q) succeeded, want validation error", endpoint)
+		}
 	}
 }

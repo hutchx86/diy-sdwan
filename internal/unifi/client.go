@@ -69,7 +69,10 @@ func New(addr, apiKey string, opts TLSOptions) *Client {
 			return &Client{
 				Addr:   addr,
 				APIKey: apiKey,
-				HTTP:   &http.Client{Timeout: defaultTimeout},
+				HTTP: &http.Client{
+					Timeout:       defaultTimeout,
+					CheckRedirect: sameOriginRedirect,
+				},
 				opts:   opts,
 				tlsErr: err,
 			}
@@ -85,12 +88,26 @@ func New(addr, apiKey string, opts TLSOptions) *Client {
 		Addr:   addr,
 		APIKey: apiKey,
 		HTTP: &http.Client{
-			Timeout:   defaultTimeout,
-			Transport: transport,
+			Timeout:       defaultTimeout,
+			Transport:     transport,
+			CheckRedirect: sameOriginRedirect,
 		},
 		opts:   opts,
 		tlsErr: tlsErr,
 	}
+}
+
+// sameOriginRedirect refuses to forward the console API key to a different
+// origin or a downgraded scheme. Go's default redirect policy strips
+// Authorization but not X-API-KEY.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("unifi: stopped after 10 redirects")
+	}
+	if len(via) == 0 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+		return errors.New("unifi: refusing a console redirect to a different origin")
+	}
+	return nil
 }
 
 // StatusError is returned by any Client method when the console responds

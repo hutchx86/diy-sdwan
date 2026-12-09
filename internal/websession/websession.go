@@ -29,6 +29,10 @@ type Session struct {
 	Email   string    `json:"email"`
 	CSRF    string    `json:"csrf"`
 	Expiry  time.Time `json:"exp"`
+	// Version identifies the credential/authorization state that issued the
+	// session. A password change or allowlist change makes old cookies fail
+	// without logging every other backend out.
+	Version string `json:"ver,omitempty"`
 }
 
 // DefaultCookieName is host-only, Secure and Path=/, as the __Host-
@@ -147,7 +151,17 @@ func ValidateCSRF(r *http.Request, s Session) bool {
 	multipart := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data")
 	token := r.Header.Get("X-CSRF-Token")
 	if token == "" && multipart {
+		// The import form carries the token as a hidden multipart field.
+		// Query tokens are still accepted for older clients, but they end
+		// up in proxy logs, so new forms must not use them.
 		token = r.URL.Query().Get("csrf_token")
+		if token == "" {
+			// Parse the form early so the hidden field is visible. The
+			// import handler caps the upload; this only parses the parts.
+			if err := r.ParseMultipartForm(8 << 20); err == nil {
+				token = r.FormValue("csrf_token")
+			}
+		}
 	}
 	if token == "" && !multipart {
 		if err := r.ParseForm(); err == nil {

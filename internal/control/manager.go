@@ -2,7 +2,10 @@ package control
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +21,9 @@ type LoopStatus struct {
 	Endpoint string
 	// Error is why the loop is off despite a configured key, or "".
 	Error string
+	// LastError is the latest runtime poll/execute failure, cleared on a
+	// successful poll.
+	LastError string
 }
 
 // Manager owns the control loop. It derives the loop's configuration from
@@ -38,6 +44,7 @@ type Manager struct {
 	running Config
 	active  bool
 	err     string
+	lastErr string
 
 	// newClient builds the loop; tests substitute one.
 	newClient func(Config, Executor, func(string, ...any)) (runner, error)
@@ -53,15 +60,23 @@ func NewManager(keyPath string, exec Executor, logf func(format string, args ...
 	if logf == nil {
 		logf = log.Printf
 	}
-	return &Manager{
+	m := &Manager{
 		keyPath: keyPath,
 		exec:    exec,
 		logf:    logf,
-		newClient: func(cfg Config, exec Executor, logf func(string, ...any)) (runner, error) {
-			cfg.HistoryPath = filepath.Join(filepath.Dir(keyPath), "control-history.json")
-			return New(cfg, exec, logf)
-		},
 	}
+	m.newClient = func(cfg Config, exec Executor, logf func(string, ...any)) (runner, error) {
+		cfg.HistoryPath = filepath.Join(filepath.Dir(keyPath), "control-history.json")
+		cfg.status = m.noteStatus
+		return New(cfg, exec, logf)
+	}
+	return m
+}
+
+func (m *Manager) noteStatus(message string) {
+	m.mu.Lock()
+	m.lastErr = message
+	m.mu.Unlock()
 }
 
 // Start attaches the daemon context and applies the configuration derived
@@ -87,7 +102,7 @@ func (m *Manager) Reconfigure(st reporter.Status) error {
 func (m *Manager) Status() LoopStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := LoopStatus{Running: m.active, Error: m.err}
+	out := LoopStatus{Running: m.active, Error: m.err, LastError: m.lastErr}
 	if m.active {
 		out.Endpoint = m.running.Endpoint
 	}
@@ -165,8 +180,22 @@ func (m *Manager) stopLocked() {
 
 func sameConfig(a, b Config) bool {
 	return a.Endpoint == b.Endpoint && a.Key == b.Key &&
-		a.CAFile == b.CAFile &&
+		a.CAFile == b.CAFile && a.caDigest == b.caDigest &&
 		a.Interval == b.Interval && a.Timeout == b.Timeout
+}
+
+// caVersion hashes the CA bundle contents so replacing it at the same path
+// rebuilds the control client. An unreadable path still compares by path.
+func caVersion(path string) string {
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return path
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // CheckKey reports whether key would give a working control configuration

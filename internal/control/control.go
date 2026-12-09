@@ -86,6 +86,8 @@ type Config struct {
 
 	sleep      func(ctx context.Context, d time.Duration) bool
 	httpClient *http.Client
+	status     func(string)
+	caDigest   string
 }
 
 // Executor runs one action and returns its result payload.
@@ -128,12 +130,14 @@ func configForKey(reportEndpoint, caFile string, policy reporter.HTTPPolicy, key
 	if err != nil {
 		return Config{}, false, err
 	}
+	caFile = strings.TrimSpace(caFile)
 	return Config{
 		Endpoint: base,
 		Key:      key,
-		CAFile:   strings.TrimSpace(caFile),
+		CAFile:   caFile,
 		Interval: DefaultInterval,
 		Timeout:  DefaultTimeout,
+		caDigest: caVersion(caFile),
 	}, true, nil
 }
 
@@ -197,6 +201,7 @@ type Client struct {
 	exec     Executor
 	logf     func(format string, args ...any)
 	sleep    func(ctx context.Context, d time.Duration) bool
+	status   func(string)
 
 	mu         sync.Mutex
 	done       map[string]outcome
@@ -252,11 +257,15 @@ func New(cfg Config, exec Executor, logf func(format string, args ...any)) (*Cli
 		exec:      exec,
 		logf:      logf,
 		sleep:     sleep,
+		status:    cfg.status,
 		done:      make(map[string]outcome),
 		history:   make(map[string]string),
 		statePath: cfg.HistoryPath,
 	}
 	client.loadHistory()
+	if client.historyErr != "" {
+		logf("control: history %s: %s", cfg.HistoryPath, client.historyErr)
+	}
 	return client, nil
 }
 
@@ -350,6 +359,7 @@ func (c *Client) Run(ctx context.Context) {
 		if err != nil {
 			if errors.Is(err, errUnauthorized) {
 				c.logf("control: unauthorized; check DIY_ORCHESTRATOR_CONTROL_KEY")
+				c.setStatus("unauthorized; check the control key")
 				if !c.sleep(ctx, unauthorizedBackoff) {
 					return
 				}
@@ -358,12 +368,14 @@ func (c *Client) Run(ctx context.Context) {
 			var pe *pollError
 			if errors.As(err, &pe) && pe.code == "unknown_integration" {
 				c.logf("control: integration is not installed; retrying in %s", unknownIntegrationBackoff)
+				c.setStatus("integration is not installed")
 				if !c.sleep(ctx, unknownIntegrationBackoff) {
 					return
 				}
 				continue
 			}
 			c.logf("control: polling: %v", err)
+			c.setStatus("polling: " + err.Error())
 			if retry := pollRetryAfter(err); retry > 0 {
 				if !c.sleep(ctx, retry) {
 					return
@@ -382,17 +394,32 @@ func (c *Client) Run(ctx context.Context) {
 			continue
 		}
 		backoff = c.interval
+		c.setStatus("")
 		if cmd == nil {
-			if !c.sleep(ctx, 1*time.Second) {
+			if !c.sleep(ctx, c.interval) {
 				return
 			}
 			continue
 		}
 		c.handle(ctx, cmd)
-		if !c.sleep(ctx, 1*time.Second) {
+		if !c.sleep(ctx, c.interval) {
 			return
 		}
 	}
+}
+
+func (c *Client) setStatus(message string) {
+	if c.status == nil {
+		return
+	}
+	if c.historyErr != "" {
+		if message == "" {
+			message = "control history unreadable"
+		} else {
+			message += "; control history unreadable"
+		}
+	}
+	c.status(message)
 }
 
 func (c *Client) next(ctx context.Context) (*command, error) {

@@ -9,8 +9,11 @@ package passwordauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,16 +35,22 @@ type Credentials struct {
 
 // LoadCredentials reads and parses the credentials file at path.
 func LoadCredentials(path string) (Credentials, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("passwordauth: reading %s: %w", path, err)
 	}
-	info, err := os.Stat(path)
+	defer file.Close()
+	// Check the mode on the opened file, so it is the file that is read.
+	info, err := file.Stat()
 	if err != nil {
 		return Credentials{}, fmt.Errorf("passwordauth: stat %s: %w", path, err)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return Credentials{}, fmt.Errorf("passwordauth: %s must not be readable by group or others (mode %04o)", path, info.Mode().Perm())
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil {
+		return Credentials{}, fmt.Errorf("passwordauth: reading %s: %w", path, err)
 	}
 	var c Credentials
 	if err := json.Unmarshal(data, &c); err != nil {
@@ -52,6 +61,17 @@ func LoadCredentials(path string) (Credentials, error) {
 	}
 	return c, nil
 }
+
+// version identifies the credential that issued a session. A password change
+// writes a new bcrypt hash, so old cookies stop matching on the next request.
+func (c Credentials) version() string {
+	sum := sha256.Sum256([]byte(c.Username + "\x00" + c.PasswordHash))
+	return hex.EncodeToString(sum[:])
+}
+
+// SessionVersion returns the version a session issued under these
+// credentials must carry. It is exported for the web-handler test fixtures.
+func (c Credentials) SessionVersion() string { return c.version() }
 
 // SetPassword bcrypt-hashes password and writes {username, passwordHash}
 // to path, replacing whatever was there (single user, so "set" is also
@@ -208,7 +228,7 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	session := websession.Session{Subject: username, CSRF: csrf, Expiry: time.Now().Add(24 * time.Hour)}
+	session := websession.Session{Subject: username, CSRF: csrf, Expiry: time.Now().Add(24 * time.Hour), Version: creds.version()}
 	cookieValue, err := websession.Sign(a.cfg.SessionKey, session)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -256,6 +276,11 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		}
 		session, err := websession.Parse(a.cfg.SessionKey, cookie.Value)
 		if err != nil {
+			websession.Deny(w, r)
+			return
+		}
+		creds, err := LoadCredentials(a.cfg.CredentialsPath)
+		if err != nil || session.Version != creds.version() {
 			websession.Deny(w, r)
 			return
 		}

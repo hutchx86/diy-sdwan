@@ -42,7 +42,7 @@ func TestMiddleware_AllowsValidSession(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "user-1", Email: "u@example.com", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour)})
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "user-1", Email: "u@example.com", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: a.authVersion()})
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
 	rec := httptest.NewRecorder()
@@ -62,7 +62,7 @@ func TestMiddleware_RejectsPostWithoutCSRF(t *testing.T) {
 		t.Fatal("handler should not run without a CSRF token")
 	}))
 
-	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "user-1", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour)})
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "user-1", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: a.authVersion()})
 	req := httptest.NewRequest(http.MethodPost, "/sites/new", nil)
 	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
 	rec := httptest.NewRecorder()
@@ -79,7 +79,7 @@ func TestMiddleware_AllowsPostWithCSRF(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "user-1", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour)})
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "user-1", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: a.authVersion()})
 	req := httptest.NewRequest(http.MethodPost, "/sites/new", nil)
 	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
 	req.Header.Set("X-CSRF-Token", "csrf-token")
@@ -119,8 +119,8 @@ func TestMiddleware_RejectsExpiredSession(t *testing.T) {
 
 func TestAuthenticator_Allowlist(t *testing.T) {
 	open := &Authenticator{}
-	if !open.allowed("subject-1", "user@example.com") {
-		t.Error("an empty allowlist should allow any authenticated account")
+	if allowed, viaEmail := open.allowed("subject-1", "user@example.com"); !allowed || viaEmail {
+		t.Error("an empty allowlist should allow any authenticated account by subject")
 	}
 
 	restricted := &Authenticator{cfg: Config{
@@ -129,16 +129,33 @@ func TestAuthenticator_Allowlist(t *testing.T) {
 	}}
 	cases := []struct {
 		subject, email string
-		want           bool
+		want, viaEmail bool
 	}{
-		{"subject-1", "other@example.com", true},
-		{"subject-2", "ADMIN@example.com", true},
-		{"subject-2", "other@example.com", false},
-		{"", "", false},
+		{"subject-1", "other@example.com", true, false},
+		{"subject-2", "ADMIN@example.com", true, true},
+		{"subject-2", "other@example.com", false, false},
+		{"", "", false, false},
 	}
 	for _, tc := range cases {
-		if got := restricted.allowed(tc.subject, tc.email); got != tc.want {
-			t.Errorf("allowed(%q, %q) = %v, want %v", tc.subject, tc.email, got, tc.want)
+		got, viaEmail := restricted.allowed(tc.subject, tc.email)
+		if got != tc.want || viaEmail != tc.viaEmail {
+			t.Errorf("allowed(%q, %q) = (%v, %v), want (%v, %v)", tc.subject, tc.email, got, viaEmail, tc.want, tc.viaEmail)
 		}
+	}
+}
+
+func TestMiddleware_RejectsOldAllowlistVersion(t *testing.T) {
+	a := fakeAuthenticator()
+	cookieValue, _ := websession.Sign(testKey, websession.Session{
+		Subject: "user-1", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: "old-allowlist",
+	})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
+	rec := httptest.NewRecorder()
+	a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("an old allowlist version must not reach the handler")
+	})).ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("old session status = %d, want a login redirect", rec.Code)
 	}
 }

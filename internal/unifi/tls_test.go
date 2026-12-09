@@ -257,3 +257,19 @@ func TestClient_CertURLIgnoredWhenPinned(t *testing.T) {
 		t.Fatalf("Info with both a pin and a cert URL: %v", err)
 	}
 }
+
+func TestSameOriginRedirect(t *testing.T) {
+	original := httptest.NewRequest(http.MethodGet, "https://console.example/api", nil)
+	same := httptest.NewRequest(http.MethodGet, "https://console.example/other", nil)
+	if err := sameOriginRedirect(same, []*http.Request{original}); err != nil {
+		t.Fatalf("same-origin redirect: %v", err)
+	}
+	otherHost := httptest.NewRequest(http.MethodGet, "https://evil.example/api", nil)
+	if err := sameOriginRedirect(otherHost, []*http.Request{original}); err == nil {
+		t.Fatal("cross-host redirect should be refused")
+	}
+	downgrade := httptest.NewRequest(http.MethodGet, "http://console.example/api", nil)
+	if err := sameOriginRedirect(downgrade, []*http.Request{original}); err == nil {
+		t.Fatal("scheme-downgrade redirect should be refused")
+	}
+}

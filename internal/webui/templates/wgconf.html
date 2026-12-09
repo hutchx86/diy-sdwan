@@ -23,6 +23,7 @@
 <div class="banner fail">Last sync failed: {{.Status.Err}}</div>
 {{end}}
 {{end}}
+{{if .Notice}}<div class="banner warn">{{.Notice}}</div>{{end}}
 {{if .CertError}}<div class="banner fail">Pinning certificate: {{.CertError}}</div>{{end}}
 
 <div class="detail-layout">

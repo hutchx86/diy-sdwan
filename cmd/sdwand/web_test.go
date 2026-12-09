@@ -13,6 +13,8 @@ import (
 	"github.com/hutchx86/diy-sdwan/internal/webui"
 )
 
+var testSessionVersion string
+
 func newWebHandler(t *testing.T) (http.Handler, []byte) {
 	t.Helper()
 	key := []byte("01234567890123456789012345678901")
@@ -20,6 +22,11 @@ func newWebHandler(t *testing.T) (http.Handler, []byte) {
 	if err := passwordauth.SetPassword(passwordFile, "admin", "hunter2"); err != nil {
 		t.Fatalf("SetPassword: %v", err)
 	}
+	creds, err := passwordauth.LoadCredentials(passwordFile)
+	if err != nil {
+		t.Fatalf("LoadCredentials: %v", err)
+	}
+	testSessionVersion = creds.SessionVersion()
 	w := webConfig{
 		AuthMode:      "password",
 		PasswordFile:  passwordFile,
@@ -38,6 +45,7 @@ func sessionRequest(t *testing.T, key []byte, method, path string) *http.Request
 		Subject: "admin",
 		CSRF:    "csrf-token",
 		Expiry:  time.Now().Add(time.Hour),
+		Version: testSessionVersion,
 	})
 	if err != nil {
 		t.Fatalf("Sign: %v", err)

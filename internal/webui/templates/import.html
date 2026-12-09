@@ -21,7 +21,7 @@
 {{end}}
 
 <div class="panel">
-<form method="post" action="/import?csrf_token={{$.CSRF}}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+<form method="post" action="/import" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
   <fieldset class="form-section">
     <legend>Bundle</legend>
     <div class="field">

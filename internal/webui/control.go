@@ -33,7 +33,7 @@ func (s *Server) ControlCapabilities() []string {
 	if s.HubWGApplier != nil && s.HubWGCache != nil {
 		caps = append(caps, "hub.apply")
 	}
-	if s.Reporter != nil {
+	if s.Reporter != nil && s.Reporter.Status().Enabled {
 		caps = append(caps, "orchestrator.retry")
 	}
 	return caps
@@ -69,8 +69,8 @@ func (s *Server) ExecuteControl(ctx context.Context, action string, params map[s
 }
 
 func (s *Server) controlRetryReport() (any, error) {
-	if s.Reporter == nil {
-		return nil, fmt.Errorf("control: the reporter is not configured")
+	if s.Reporter == nil || !s.Reporter.Status().Enabled {
+		return nil, fmt.Errorf("control: the reporter is not enabled")
 	}
 	s.Reporter.ReportNow()
 	return map[string]any{"retry": true}, nil
@@ -123,11 +123,23 @@ func (s *Server) controlCreateSite(ctx context.Context, params map[string]any) (
 		if v, ok, err := optionalStringParam(params, "endpoint"); err != nil {
 			return err
 		} else if ok {
+			if target.Role != site.RoleHub {
+				return fmt.Errorf("control: an advertised endpoint belongs on the hub, not a spoke")
+			}
+			if err := validateAdvertisedEndpoint(v); err != nil {
+				return err
+			}
 			target.WireGuard.AdvertisedEndpoint = v
 		}
 		if v, ok, err := optionalIntParam(params, "listen_port"); err != nil {
 			return err
 		} else if ok {
+			if target.Role != site.RoleHub {
+				return fmt.Errorf("control: a listen port belongs on the hub, not a spoke")
+			}
+			if v < 1 || v > 65535 {
+				return fmt.Errorf("control: listen_port must be between 1 and 65535")
+			}
 			target.WireGuard.ListenPort = v
 		}
 		if v, ok, err := optionalStringParam(params, "console_cert_url"); err != nil {
@@ -371,14 +383,23 @@ func (s *Server) controlSetEndpoint(params map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := stringParam(params, "endpoint")
+	endpoint, ok, err := optionalStringParam(params, "endpoint")
 	if err != nil {
 		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("control: endpoint is required")
 	}
 	_, err = site.Update(s.InvPath, func(inv *site.Inventory) error {
 		target := inv.Find(id)
 		if target == nil {
 			return errSiteNotFound
+		}
+		if target.Role != site.RoleHub {
+			return fmt.Errorf("control: an advertised endpoint belongs on the hub, not a spoke")
+		}
+		if err := validateAdvertisedEndpoint(endpoint); err != nil {
+			return err
 		}
 		target.WireGuard.AdvertisedEndpoint = endpoint
 		return nil

@@ -28,11 +28,13 @@ no Site Magic.**
 go build ./...
 ./sdwand add-site --id branch-a --name "Branch A" --console 10.0.1.1 --role spoke ...
 ./sdwand set-endpoint <hub-id> vpn.example.com:51820
-./sdwand serve
+./sdwand -web-addr 127.0.0.1:8080 -auth-mode password \
+  -password-file ./passwd.json serve
 ```
 
 Then open the web UI and import the generated WireGuard client config into each
-spoke console once. See [Install / Usage](#install--usage).
+spoke console once. See [Install / Usage](#install--usage). Without `-web-addr`
+the daemon runs headless and has no web UI.
 
 ## At a glance
 
@@ -282,8 +284,7 @@ log.
   over any API, so its `.conf` import is always a manual, one-time step.
 - **Known:** live tunnel counters are read from the hub only, because no API
   exposes a spoke console's own WireGuard client state.
-- **Planned:** full-mesh support, a web form for `set-endpoint`, and a
-  "sync all" button.
+- **Planned:** full-mesh support and a "sync all" button.
 - **Planned:** self-hosted consoles. A Linux host such as a VPS runs a small
   agent and joins the overlay with a single enrollment command, instead of
   needing manually imported WireGuard config.
@@ -346,12 +347,18 @@ damage arising from its use.**
 
 ## Security
 
-Only `/auth/login` and `/auth/callback` sit outside the auth middleware.
-`/healthz`, `/metrics` and every UI or API route require a valid signed
-session, so there is no unauthenticated API surface. Logout is an
+Only the login routes sit outside the auth middleware: `GET /auth/login` and,
+in OIDC mode, `GET /auth/callback`; password mode's `POST /auth/login` is also
+unauthenticated. `/healthz`, `/metrics` and every UI or API route require a
+valid signed session, so there is no unauthenticated API surface. Logout is an
 authenticated POST with the CSRF token. It revokes the session, so a copy of
 the cookie stops working too. Revocations are held in memory and a restart
 forgets them; change the session key to end every session.
+
+Sessions carry a version derived from the active password hash or OIDC
+allowlists. Changing the password, or changing an allowlist and restarting,
+invalidates every session issued under the old value without signing out the
+other auth backend.
 
 State-changing requests must carry the session's CSRF token, which is signed
 into the session and included in every form. Session cookies are `HttpOnly`,
@@ -362,7 +369,8 @@ wrong.
 OIDC accepts any account the issuer authenticates for the client ID unless an
 allowlist is configured. Set `-oidc-allowed-subjects` or
 `-oidc-allowed-emails`, and restrict the IdP application to the intended user
-or group.
+or group. An email match requires a verified `email_verified` claim; prefer
+subject matching when the provider supports it.
 
 Password mode allows 10 failed logins per client address in 15 minutes,
 then refuses further attempts from that address until the window ends.
@@ -375,8 +383,8 @@ file mode `0600`. Terminate TLS in front of the web UI: the session cookie is
 The inventory, `passwd.json`, `reporter.json` and `control.json` must be mode
 `0600`. The daemon refuses group- or world-readable inventories, password files
 and control key files, and disables the reporter when its file is too
-permissive. Rotating `SESSION_KEY`
-invalidates every session.
+permissive. A loose password file logs a warning at startup and refuses logins.
+Rotating `SESSION_KEY` invalidates every session.
 
 Report vulnerabilities privately via GitHub Security Advisories. The inventory
 file contains console API keys and WireGuard private keys in plaintext and is

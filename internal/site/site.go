@@ -5,11 +5,13 @@ package site
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/hutchx86/diy-sdwan/internal/wgkeys"
@@ -262,6 +264,9 @@ type Inventory struct {
 	Topology    Topology `json:"topology"`
 	OverlayCIDR string   `json:"overlayCIDR"`
 	Sites       []Site   `json:"sites"`
+	// Warnings carries non-fatal notices from the last mutation, such as
+	// exposure entries remapped after a LAN change. It is not persisted.
+	Warnings []string `json:"-"`
 }
 
 // Load reads an Inventory from a JSON file. A missing file is not an
@@ -271,19 +276,25 @@ type Inventory struct {
 // WireGuard config generation until someone found /settings). A file saved
 // before OverlayCIDR existed loads with it defaulted, not blank.
 func Load(path string) (*Inventory, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return &Inventory{Topology: TopologyHubSpoke, OverlayCIDR: DefaultOverlayCIDR}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("site: reading %s: %w", path, err)
 	}
-	info, err := os.Stat(path)
+	defer file.Close()
+	// Check the mode on the opened file, so it is the file that is read.
+	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("site: stat %s: %w", path, err)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("site: %s must not be readable by group or others (mode %04o)", path, info.Mode().Perm())
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("site: reading %s: %w", path, err)
 	}
 	var inv Inventory
 	if err := json.Unmarshal(data, &inv); err != nil {
@@ -441,6 +452,9 @@ func (inv *Inventory) AddSite(id, name, consoleAddr, apiKey string, lanSubnets [
 	if err != nil {
 		return Site{}, err
 	}
+	if err := inv.validateLANsAgainstOverlay(normalized); err != nil {
+		return Site{}, err
+	}
 	if conflicts := inv.SubnetConflicts(id, normalized); len(conflicts) > 0 {
 		return Site{}, &ConflictError{Conflicts: conflicts}
 	}
@@ -502,6 +516,9 @@ func (inv *Inventory) AddFritzbox(id, name, lanAddress string, lanSubnets []stri
 	if len(normalized) == 0 {
 		return Site{}, fmt.Errorf("site: a FRITZ!Box needs at least one LAN subnet")
 	}
+	if err := inv.validateLANsAgainstOverlay(normalized); err != nil {
+		return Site{}, err
+	}
 	if conflicts := inv.SubnetConflicts(id, normalized); len(conflicts) > 0 {
 		return Site{}, &ConflictError{Conflicts: conflicts}
 	}
@@ -529,8 +546,30 @@ func (inv *Inventory) AddFritzbox(id, name, lanAddress string, lanSubnets []stri
 	return s, nil
 }
 
-// normalizeLANAddress validates a FRITZ!Box LAN address and returns it as
-// a bare IP string, deriving the first usable host of the first LAN
+// validateAdvertisedEndpoint accepts an empty endpoint (clears it) or a
+// host:port with a 1..65535 port.
+func validateAdvertisedEndpoint(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	host, portText, err := net.SplitHostPort(raw)
+	if err != nil || strings.TrimSpace(host) == "" {
+		return fmt.Errorf("advertised endpoint %q must be host:port", raw)
+	}
+	for _, r := range portText {
+		if r < '0' || r > '9' {
+			return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
+		}
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
+	}
+	return nil
+}
+
+// normalizeLANAddress validates a FRITZ!Box LAN address and returns it as// a bare IP string, deriving the first usable host of the first LAN
 // subnet when the input is blank. Either a bare IP ("192.168.178.1") or
 // CIDR form ("192.168.178.1/24") is accepted, the prefix is redundant
 // and always taken from whichever LAN subnet contains the address. The
@@ -580,21 +619,54 @@ func normalizeLANSubnets(subnets []string) ([]string, error) {
 		if s == "" {
 			continue
 		}
-		ip, _, err := net.ParseCIDR(s)
+		if strings.Contains(s, ":") {
+			return nil, fmt.Errorf("site: LAN subnet %q is IPv6 or IPv4-mapped, only plain IPv4 is supported", s)
+		}
+		ip, ipnet, err := net.ParseCIDR(s)
 		if err != nil {
 			return nil, fmt.Errorf("site: invalid LAN subnet %q (want CIDR form, e.g. 10.0.1.0/24): %w", s, err)
 		}
-		if ip.To4() == nil {
+		if ip.To4() == nil || ipnet.IP.To4() == nil {
 			return nil, fmt.Errorf("site: LAN subnet %q is IPv6, only IPv4 is supported for now "+
 				"(the overlay, firewall policies, and WireGuard AllowedIPs are all IPv4)", s)
 		}
-		if seen[s] {
+		canonical := ipnet.IP.Mask(ipnet.Mask)
+		if !ip.Equal(canonical) {
+			return nil, fmt.Errorf("site: LAN subnet %q has host bits set; use the network address %s", s, ipnet.String())
+		}
+		ones, _ := ipnet.Mask.Size()
+		if ones == 0 {
+			return nil, fmt.Errorf("site: LAN subnet %q covers the entire IPv4 address space", s)
+		}
+		norm := ipnet.String()
+		if seen[norm] {
 			continue
 		}
-		seen[s] = true
-		out = append(out, s)
+		seen[norm] = true
+		out = append(out, norm)
 	}
 	return out, nil
+}
+
+// validateLANsAgainstOverlay rejects a LAN that overlaps the WireGuard overlay.
+// A broad LAN such as 10.0.0.0/8 would otherwise make the hub route the
+// overlay through a spoke and let a firewall drop mask other sites' overlay
+// addresses.
+func (inv *Inventory) validateLANsAgainstOverlay(subnets []string) error {
+	overlay := inv.OverlayCIDR
+	if overlay == "" {
+		overlay = DefaultOverlayCIDR
+	}
+	for _, lan := range subnets {
+		overlap, err := SubnetsOverlap(lan, overlay)
+		if err != nil {
+			return fmt.Errorf("site: LAN subnet %q: %w", lan, err)
+		}
+		if overlap {
+			return fmt.Errorf("site: LAN subnet %q overlaps the WireGuard overlay %s", lan, overlay)
+		}
+	}
+	return nil
 }
 
 // SetLANSubnets replaces the LAN subnet list for the site with the given
@@ -609,6 +681,9 @@ func (inv *Inventory) SetLANSubnets(id string, subnets []string) error {
 	}
 	normalized, err := normalizeLANSubnets(subnets)
 	if err != nil {
+		return err
+	}
+	if err := inv.validateLANsAgainstOverlay(normalized); err != nil {
 		return err
 	}
 	if conflicts := inv.SubnetConflicts(id, normalized); len(conflicts) > 0 {
@@ -638,8 +713,94 @@ func (inv *Inventory) SetLANSubnets(id string, subnets []string) error {
 		}
 		target.Fritzbox.LANAddress = na
 	}
+	old := target.LANSubnets
 	target.LANSubnets = normalized
+	if changed := inv.rewriteExposureSubnets(id, old, normalized); changed > 0 {
+		inv.Warnings = append(inv.Warnings,
+			fmt.Sprintf("%d exposure entries were updated for the new LAN subnets", changed))
+	}
 	return nil
+}
+
+// rewriteExposureSubnets migrates policy entries that name the changed site's
+// LAN. A same-length change is a positional one-to-one rewrite; otherwise
+// entries for removed subnets are dropped and newly added subnets default to
+// deny. It returns the number of peer entries changed.
+func (inv *Inventory) rewriteExposureSubnets(id string, old, next []string) int {
+	oldSet := make(map[string]bool, len(old))
+	nextSet := make(map[string]bool, len(next))
+	for _, subnet := range old {
+		oldSet[subnet] = true
+	}
+	for _, subnet := range next {
+		nextSet[subnet] = true
+	}
+	mapping := make(map[string]string, len(old))
+	var removed, added []string
+	for _, subnet := range old {
+		if nextSet[subnet] {
+			mapping[subnet] = subnet
+		} else {
+			removed = append(removed, subnet)
+		}
+	}
+	for _, subnet := range next {
+		if !oldSet[subnet] {
+			added = append(added, subnet)
+		}
+	}
+	if len(removed) == 1 && len(added) == 1 {
+		mapping[removed[0]] = added[0]
+	}
+
+	remap := func(subnets []string) ([]string, bool) {
+		if len(subnets) == 0 {
+			return subnets, false
+		}
+		out := make([]string, 0, len(subnets))
+		changed := false
+		for _, subnet := range subnets {
+			replacement, ok := mapping[subnet]
+			if !ok {
+				// The subnet was removed and has no one-to-one replacement;
+				// dropping it narrows the policy (deny) rather than silently
+				// allowing a new network.
+				changed = true
+				continue
+			}
+			if replacement != subnet {
+				changed = true
+			}
+			out = append(out, replacement)
+		}
+		return out, changed
+	}
+
+	changed := 0
+	for i := range inv.Sites {
+		s := &inv.Sites[i]
+		if s.Exposure == nil {
+			continue
+		}
+		if s.ID == id {
+			for j := range s.Exposure.Ingress {
+				if updated, ok := remap(s.Exposure.Ingress[j].Subnets); ok {
+					s.Exposure.Ingress[j].Subnets = updated
+					changed++
+				}
+			}
+		}
+		for j := range s.Exposure.Egress {
+			if s.Exposure.Egress[j].SiteID != id {
+				continue
+			}
+			if updated, ok := remap(s.Exposure.Egress[j].Subnets); ok {
+				s.Exposure.Egress[j].Subnets = updated
+				changed++
+			}
+		}
+	}
+	return changed
 }
 
 // SetFritzboxLANAddress sets the LAN address of a KindFritzbox site (see
@@ -727,6 +888,9 @@ func (inv *Inventory) SetExposure(id string, e *Exposure) error {
 		return fmt.Errorf("site: %q not found", id)
 	}
 	if e != nil {
+		if err := normalizeExposureSubnets(e); err != nil {
+			return err
+		}
 		if err := inv.validateExposure(id, e); err != nil {
 			return err
 		}
@@ -735,13 +899,31 @@ func (inv *Inventory) SetExposure(id string, e *Exposure) error {
 	return nil
 }
 
+func normalizeExposureSubnets(e *Exposure) error {
+	for _, peers := range [][]PeerExposure{e.Egress, e.Ingress} {
+		for i := range peers {
+			normalized, err := normalizeLANSubnets(peers[i].Subnets)
+			if err != nil {
+				return err
+			}
+			peers[i].Subnets = normalized
+		}
+	}
+	return nil
+}
+
 func (inv *Inventory) validateExposure(id string, e *Exposure) error {
+	target := inv.Find(id)
+	if target == nil {
+		return fmt.Errorf("site: %q not found", id)
+	}
 	for _, dir := range []struct {
 		name  string
 		peers []PeerExposure
+		own   bool
 	}{
-		{"egress", e.Egress},
-		{"ingress", e.Ingress},
+		{"egress", e.Egress, false},
+		{"ingress", e.Ingress, true},
 	} {
 		for _, p := range dir.peers {
 			if p.SiteID == id {
@@ -754,8 +936,32 @@ func (inv *Inventory) validateExposure(id string, e *Exposure) error {
 			if other.Role == RoleHub {
 				return fmt.Errorf("site: exposure %s references the hub %q, which has no routable LAN subnets", dir.name, p.SiteID)
 			}
-			if _, err := normalizeLANSubnets(p.Subnets); err != nil {
+			normalized, err := normalizeLANSubnets(p.Subnets)
+			if err != nil {
 				return fmt.Errorf("site: exposure %s for %q: %w", dir.name, p.SiteID, err)
+			}
+			if p.AllSubnets {
+				continue
+			}
+			allowed := make(map[string]bool)
+			if dir.own {
+				for _, subnet := range target.LANSubnets {
+					allowed[subnet] = true
+				}
+			} else {
+				for _, subnet := range other.LANSubnets {
+					allowed[subnet] = true
+				}
+			}
+			for _, subnet := range normalized {
+				if !allowed[subnet] {
+					owner := p.SiteID
+					if dir.own {
+						owner = id
+					}
+					return fmt.Errorf("site: exposure %s for %q references %s, which is not one of %q's LAN subnets",
+						dir.name, p.SiteID, subnet, owner)
+				}
 			}
 		}
 	}
@@ -806,17 +1012,22 @@ func (inv *Inventory) normalizeDisabledPeers(id string, peers []string) ([]strin
 // DeleteSite removes the site with the given id from the inventory. The
 // caller still has to call Save.
 //
-// Deleting the hub is rejected: routes, policies and WireGuard configs all
-// assume exactly one hub. Removing a spoke changes what every other spoke
-// needs to route and allow, so the caller must re-sync every remaining
-// non-hub site.
+// The last hub cannot be deleted: routes, policies and WireGuard configs all
+// need a hub. Additional hubs are accepted (multi-hub delivery is still
+// coming), so a hub may be removed while another remains.
 func (inv *Inventory) DeleteSite(id string) error {
+	hubs := 0
+	for i := range inv.Sites {
+		if inv.Sites[i].Role == RoleHub {
+			hubs++
+		}
+	}
 	for i := range inv.Sites {
 		if inv.Sites[i].ID != id {
 			continue
 		}
-		if inv.Sites[i].Role == RoleHub {
-			return fmt.Errorf("site: %q is the hub, deleting it isn't supported", id)
+		if inv.Sites[i].Role == RoleHub && hubs <= 1 {
+			return fmt.Errorf("site: %q is the last hub, deleting it isn't supported", id)
 		}
 		inv.Sites = append(inv.Sites[:i], inv.Sites[i+1:]...)
 		// Drop any exposure entries that referenced the removed site, so a

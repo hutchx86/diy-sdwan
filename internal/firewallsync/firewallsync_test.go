@@ -437,9 +437,9 @@ func TestFirewallTunnelSources_IncludesFritzboxLANs(t *testing.T) {
 		},
 	}
 	got := firewallTunnelSources(inv)
-	want := map[string]bool{testOverlayCIDR: true, "192.168.178.0/24": true}
+	want := map[string]bool{testOverlayCIDR: true, "10.0.1.0/24": true, "192.168.178.0/24": true}
 	if len(got) != len(want) {
-		t.Fatalf("tunnel sources = %v, want overlay plus the FRITZ!Box LAN", got)
+		t.Fatalf("tunnel sources = %v, want overlay plus every site LAN", got)
 	}
 	for _, s := range got {
 		if !want[s] {

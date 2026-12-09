@@ -176,3 +176,22 @@ func TestCheckKeyAppliesHTTPPolicy(t *testing.T) {
 		t.Fatalf("private policy: %v", err)
 	}
 }
+
+func TestSameConfigDetectsCAContentChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := Config{Endpoint: "https://orch.example", Key: "diyo_x", CAFile: path, caDigest: caVersion(path)}
+	b := a
+	if !sameConfig(a, b) {
+		t.Fatal("identical config should match")
+	}
+	if err := os.WriteFile(path, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.caDigest = caVersion(path)
+	if sameConfig(a, b) {
+		t.Fatal("a CA replaced at the same path must force a client rebuild")
+	}
+}

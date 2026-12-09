@@ -37,6 +37,8 @@ type Status struct {
 	KeySet   bool
 	ReadOnly bool
 	Error    string
+	// LastError is the most recent delivery failure, cleared after success.
+	LastError string
 	// HTTPPolicy is the active plain-http policy; the control loop applies
 	// the same one to the endpoint it derives from Endpoint.
 	HTTPPolicy HTTPPolicy
@@ -67,6 +69,7 @@ type Manager struct {
 	enabled  bool
 	source   string
 	loadErr  string
+	lastErr  string
 	parent   context.Context
 	snapshot func() Report
 	cancel   context.CancelFunc
@@ -147,17 +150,26 @@ func (m *Manager) Status() Status {
 		interval = defaultInterval
 	}
 	return Status{
-		Enabled:  m.enabled,
-		Source:   m.source,
-		Endpoint: m.cfg.Endpoint,
-		Interval: interval,
-		CAFile:   m.cfg.CAFile,
-		KeySet:   m.cfg.Key != "",
-		ReadOnly: m.envSet,
-		Error:    m.loadErr,
+		Enabled:   m.enabled,
+		Source:    m.source,
+		Endpoint:  m.cfg.Endpoint,
+		Interval:  interval,
+		CAFile:    m.cfg.CAFile,
+		KeySet:    m.cfg.Key != "",
+		ReadOnly:  m.envSet,
+		Error:     m.loadErr,
+		LastError: m.lastErr,
 
 		HTTPPolicy: m.cfg.HTTPPolicy,
 	}
+}
+
+// noteStatus records the latest delivery outcome for Status. It is called
+// from the reporter goroutine, never while m.mu is held.
+func (m *Manager) noteStatus(message string) {
+	m.mu.Lock()
+	m.lastErr = message
+	m.mu.Unlock()
 }
 
 // Update validates and persists cfg, then restarts the reporter if it is
@@ -212,6 +224,7 @@ func (m *Manager) Disable() error {
 	m.source = SourceDisabled
 	m.cfg = Config{}
 	m.loadErr = ""
+	m.lastErr = ""
 	if m.cancel != nil {
 		m.cancel()
 		m.cancel = nil
@@ -236,6 +249,7 @@ func (m *Manager) restartLocked() {
 	if cfg.logf == nil {
 		cfg.logf = m.logf
 	}
+	cfg.status = m.noteStatus
 	// Drop a wake request that arrived while no loop was running: a fresh
 	// loop should not fire a report for a stale retry.
 	select {
