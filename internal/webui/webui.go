@@ -1516,7 +1516,7 @@ func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) 
 		opErr = control.ClearKeyFile(s.ControlKeyPath)
 	} else if key := strings.TrimSpace(r.FormValue("controlKey")); key != "" {
 		if s.Reporter == nil || strings.TrimSpace(s.Reporter.Status().Endpoint) == "" {
-			opErr = errors.New("Set and save the report endpoint before adding a control key.")
+			opErr = errors.New("set and save the report endpoint before adding a control key")
 		} else if err := control.CheckKey(s.Reporter.Status(), key); err != nil {
 			// Refuse a key the loop could not use, rather than storing it
 			// and failing later.

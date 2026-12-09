@@ -14,9 +14,8 @@ import (
 )
 
 type fakeExecutor struct {
-	calls  int32
-	result map[string]any
-	err    error
+	calls int32
+	err   error
 }
 
 func (f *fakeExecutor) ExecuteControl(ctx context.Context, action string, params map[string]any) (any, error) {

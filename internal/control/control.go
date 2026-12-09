@@ -84,7 +84,6 @@ type Config struct {
 	Interval    time.Duration
 	Timeout     time.Duration
 
-	logf       func(format string, args ...any)
 	sleep      func(ctx context.Context, d time.Duration) bool
 	httpClient *http.Client
 }
