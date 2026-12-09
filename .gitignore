@@ -17,3 +17,11 @@
 # UI-managed control key (see packaging/control.example.json)
 /control.json
 /.control-*
+
+# runtime inventory, password and backup files contain console and WireGuard secrets
+/sites.json
+/sites-*.json
+/passwd.json
+/control-history.json
+/.sites.json.*.tmp
+/.passwd-*.json.tmp
