@@ -469,6 +469,18 @@ func (c *Client) next(ctx context.Context) (*command, error) {
 	return out.Command, nil
 }
 
+// retryableAction reports whether re-executing a command that was persisted
+// as "running" before a restart is safe. Reads and desired-state setters are
+// idempotent; create/delete/toggle operations are not.
+func retryableAction(action string) bool {
+	switch action {
+	case "site.sync", "site.update", "site.config", "routes.set_enabled",
+		"endpoint.set", "cert.pin", "hub.apply":
+		return true
+	}
+	return false
+}
+
 func (c *Client) handle(ctx context.Context, cmd *command) {
 	if c.historyErr != "" {
 		c.post(ctx, cmd.ID, outcome{status: "failed", err: "state_unreadable: " + c.historyErr})
@@ -479,15 +491,22 @@ func (c *Client) handle(ctx context.Context, cmd *command) {
 		return
 	}
 	if status, ok := c.history[cmd.ID]; ok {
-		res := outcome{status: "failed", err: "duplicate_failed"}
-		switch status {
-		case "succeeded":
-			res = outcome{status: "succeeded", value: map[string]any{"duplicate": true}}
-		case "running":
-			res.err = "result_unknown: command was started before the control loop restarted"
+		if status == "running" && retryableAction(cmd.Action) {
+			// The daemon died after persisting "running" but before (or
+			// during) an idempotent action. Re-executing it is safe and
+			// preserves the orchestrator's at-least-once attempt budget.
+			delete(c.history, cmd.ID)
+		} else {
+			res := outcome{status: "failed", err: "duplicate_failed"}
+			switch status {
+			case "succeeded":
+				res = outcome{status: "succeeded", value: map[string]any{"duplicate": true}}
+			case "running":
+				res.err = "result_unknown: command was started before the control loop restarted"
+			}
+			c.post(ctx, cmd.ID, res)
+			return
 		}
-		c.post(ctx, cmd.ID, res)
-		return
 	}
 	if err := c.saveStatus(cmd.ID, "running"); err != nil {
 		c.post(ctx, cmd.ID, outcome{status: "failed", err: "state_not_writable: " + err.Error()})

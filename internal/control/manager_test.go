@@ -195,3 +195,16 @@ func TestSameConfigDetectsCAContentChange(t *testing.T) {
 		t.Fatal("a CA replaced at the same path must force a client rebuild")
 	}
 }
+
+func TestRetryableAction(t *testing.T) {
+	for _, action := range []string{"site.sync", "site.update", "routes.set_enabled", "endpoint.set", "hub.apply"} {
+		if !retryableAction(action) {
+			t.Errorf("%s should be retryable", action)
+		}
+	}
+	for _, action := range []string{"site.create", "site.delete"} {
+		if retryableAction(action) {
+			t.Errorf("%s must not be retried automatically", action)
+		}
+	}
+}
