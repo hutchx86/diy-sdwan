@@ -141,6 +141,21 @@ func TestValidateCSRF_AcceptsQueryTokenForMultipart(t *testing.T) {
 	}
 }
 
+// A query token is only for multipart uploads; anywhere else it would put
+// the token in URLs that proxies log.
+func TestValidateCSRF_RejectsQueryTokenOutsideMultipart(t *testing.T) {
+	s := newSession()
+	for _, ct := range []string{"", "application/x-www-form-urlencoded", "application/json"} {
+		r := httptest.NewRequest(http.MethodPost, "/sites/new?csrf_token="+url.QueryEscape(s.CSRF), nil)
+		if ct != "" {
+			r.Header.Set("Content-Type", ct)
+		}
+		if ValidateCSRF(r, s) {
+			t.Errorf("content type %q: query token should not validate", ct)
+		}
+	}
+}
+
 func TestValidateCSRF_RejectsMissingOrWrongToken(t *testing.T) {
 	s := newSession()
 	for _, token := range []string{"", "wrong"} {

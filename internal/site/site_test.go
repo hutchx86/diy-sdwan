@@ -849,3 +849,19 @@ func TestSetLANSubnets_ReDerivesFritzboxAddressOnMove(t *testing.T) {
 		t.Errorf("LAN address after move = %q, want the derived 192.168.50.1", got)
 	}
 }
+
+func TestConsoleManagementIP(t *testing.T) {
+	for addr, want := range map[string]string{
+		"10.0.1.1":              "10.0.1.1",
+		"10.0.1.1:8443":         "10.0.1.1",
+		"::ffff:10.0.1.1":       "10.0.1.1",
+		"[::ffff:10.0.1.1]:443": "10.0.1.1",
+		"console.example.com":   "",
+		"fd00::1":               "",
+		"":                      "",
+	} {
+		if got := (Site{ConsoleAddr: addr}).ConsoleManagementIP(); got != want {
+			t.Errorf("ConsoleManagementIP(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}

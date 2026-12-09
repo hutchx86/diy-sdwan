@@ -117,7 +117,7 @@ each console's API.
 ```
 cmd/sdwand/          daemon and CLI entry point
 internal/            inventory, sync, firewall, web UI, auth, metrics
-packaging/           systemd unit and distroless Docker image
+packaging/           systemd unit, distroless Docker image, control.json example
 docs/images/         README diagram
 .github/workflows/   CI (gofmt, go vet, go test -race)
 ```
@@ -173,11 +173,22 @@ from `FORWARD` and points at one of two shadow chains containing the drops.
 Forwarded `wg0`-to-`wg0` packets are dropped by source and destination site
 address: declared LAN subnets, the overlay `/32`, and a console management IP
 that sits outside those subnets. The hub itself is never a source or
-destination, so spoke-to-hub traffic is untouched. Updates populate the idle
-shadow chain first and then replace the dispatcher jump, so an apply failure or
-an update never leaves an empty chain enforcing. It is applied at startup and
-reconciled every 2 seconds, only rewriting the chains when the rule set
-changes.
+destination, so spoke-to-hub traffic is untouched.
+
+Rules are one-way and stateful. "A may not reach B" drops new flows from A to
+B, but each shadow chain starts by exempting reply-direction packets
+(conntrack `ESTABLISHED,RELATED`, `--ctdir REPLY`), so B can still open
+connections to A and get answers. A reply can only exist for a connection whose
+first packet was allowed, so this lets nothing through that the policy denies.
+Packets A sends on connections A opened before the block are still dropped.
+
+Updates populate the idle shadow chain first and then replace the dispatcher
+jump, so an apply failure or an update never leaves an empty chain enforcing.
+The `FORWARD` hook is moved to the top by inserting the new jump before
+removing the old one, so there is no moment without it. It is applied at
+startup and checked every 2 seconds: the chains are rewritten when the rule
+set changes, or when another tool (`wg-quick` PostUp, Docker, `ufw reload`,
+`iptables-restore`) removed or displaced the hook or chains.
 
 The flag is off by default because it edits the hub firewall and needs root (or
 `CAP_NET_ADMIN`) and iptables. It does not itself enable IPv4 forwarding; pair
@@ -198,14 +209,30 @@ push receiver. Configure it on the Settings page (Orchestrator reporter), or
 set `DIY_ORCHESTRATOR_ENDPOINT` and `DIY_ORCHESTRATOR_KEY` in the service
 environment. The environment wins and makes the Settings form read-only, which
 keeps automated provisioning authoritative. The optional
-`DIY_ORCHESTRATOR_INTERVAL` is the report period in seconds (default 30), and
-`DIY_ORCHESTRATOR_CA` adds a private CA bundle.
+`DIY_ORCHESTRATOR_INTERVAL` is the report period in seconds (default 30),
+`DIY_ORCHESTRATOR_CA` adds a private CA bundle, and
+`DIY_ORCHESTRATOR_ALLOW_HTTP` sets the plain-HTTP policy described below.
 
 The Settings form stores the endpoint, interval, CA and key in `reporter.json`
 next to the inventory, mode `0600`, and restarts the reporter without a daemon
 restart. The key is never shown again, never written to the inventory or a
-backup bundle, and never placed in a log or URL. HTTPS is recommended; HTTP is
-accepted for local testing.
+backup bundle, and never placed in a log or URL.
+
+The endpoint must use HTTPS by default. The report and control keys travel as
+bearer tokens and the control loop executes what the orchestrator sends, so
+over plain HTTP anyone on the path could read the keys and send commands. Plain
+HTTP needs an explicit policy, set on the Settings page or with
+`DIY_ORCHESTRATOR_ALLOW_HTTP`:
+
+| Policy | Plain HTTP accepted for |
+| --- | --- |
+| `never` (default) | nothing, HTTPS only |
+| `private` | `localhost`, or a literal loopback, RFC 1918, `fc00::/7` or `100.64.0.0/10` IP, such as the WireGuard overlay |
+| `any` | any host; only for a path already encrypted and authenticated by something else |
+
+Hostnames other than `localhost` need HTTPS or `any`, because what a name
+resolves to can change. The policy is checked when the configuration is saved
+and again before each request. The control loop uses the same policy.
 
 ### Orchestrator control (optional)
 
@@ -213,18 +240,25 @@ accepted for local testing.
 is configured. The key is separate from the report key and needs the
 `control:execute` scope. Set it with `DIY_ORCHESTRATOR_CONTROL_KEY` or on the
 Settings page, which stores it in `control.json` (mode `0600`) next to the
-inventory. The environment wins. A key saved in the UI applies on the next
-restart. The loop reuses the report endpoint's host and path prefix plus
-`DIY_ORCHESTRATOR_CA`, and stays off with one log line when the control key is
-unset. The report endpoint must already be configured; the form refuses a key
-until one is saved.
+inventory. To write the file by hand, copy `packaging/control.example.json` to
+`control.json` next to the inventory, `chmod 600` it, and fill in `key`; a file
+readable by group or others is refused. The environment wins. A key saved or
+cleared in the UI, and any change to the report endpoint, CA or plain-HTTP
+policy, applies to the control loop at once. The loop reuses the report
+endpoint's host and path prefix, CA and plain-HTTP policy, and stays off with
+one log line when the control key is unset. The report endpoint must already
+be configured; the form refuses a key until one is saved, and refuses a key
+the loop could not use with that endpoint. A control configuration error
+(an unreadable or group-readable `control.json`, or a key without a usable
+report endpoint) turns only the control loop off: the daemon keeps running,
+logs the error and shows it on the Settings page.
 
 Supported actions: `site.create`, `site.update`, `site.sync`, `site.config`,
-`site.delete`, `routes.set_enabled`, `settings.set_topology`, `endpoint.set`,
-`cert.pin`, and `hub.apply` when `-manage-hub-wg` is enabled. The reporter
+`site.delete`, `routes.set_enabled`, `endpoint.set`, `cert.pin`, and
+`hub.apply` when `-manage-hub-wg` is enabled. The reporter
 advertises exactly this list, so the orchestrator hides anything not
-implemented. FRITZ!Box creation stays in the sdwand UI because the
-orchestrator action does not carry the site id and LAN subnets.
+implemented. FRITZ!Box sites are not supported over the control channel and
+stay in the sdwand UI.
 
 The loop executes each command ID once, posts its result, and ignores
 redeliveries. The key is never written to the inventory, a backup bundle, or a
@@ -250,6 +284,9 @@ log.
   exposes a spoke console's own WireGuard client state.
 - **Planned:** full-mesh support, a web form for `set-endpoint`, and a
   "sync all" button.
+- **Planned:** self-hosted consoles. A Linux host such as a VPS runs a small
+  agent and joins the overlay with a single enrollment command, instead of
+  needing manually imported WireGuard config.
 
 ## Troubleshooting
 
@@ -335,9 +372,10 @@ the proxy if that matters. Use a strong password, and keep the credentials
 file mode `0600`. Terminate TLS in front of the web UI: the session cookie is
 `Secure`, so it will not work over plain HTTP.
 
-The inventory, `passwd.json` and `reporter.json` must be mode `0600`. The
-daemon refuses group- or world-readable inventories and password files, and
-disables the reporter when its file is too permissive. Rotating `SESSION_KEY`
+The inventory, `passwd.json`, `reporter.json` and `control.json` must be mode
+`0600`. The daemon refuses group- or world-readable inventories, password files
+and control key files, and disables the reporter when its file is too
+permissive. Rotating `SESSION_KEY`
 invalidates every session.
 
 Report vulnerabilities privately via GitHub Security Advisories. The inventory

@@ -168,7 +168,10 @@ func (s Site) ConsoleManagementIP() string {
 	if ip == nil || ip.To4() == nil {
 		return ""
 	}
-	return host
+	// Canonical dotted form: an IPv4-mapped spelling such as ::ffff:10.0.0.1
+	// would otherwise become an IPv6 AllowedIPs entry and an IPv6 iptables
+	// rule, which iptables refuses.
+	return ip.To4().String()
 }
 
 // PeerDisabled reports whether routes from s to peerID are administratively

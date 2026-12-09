@@ -146,13 +146,30 @@ func TestManager_CorruptFileRecovers(t *testing.T) {
 	}
 }
 
-func TestValidateConfigAllowsHTTP(t *testing.T) {
-	if err := validateConfig(Config{
-		Endpoint: "http://orchestrator.example/api/v1/report",
-		Key:      "diyo_x",
-		Interval: time.Second,
-	}); err != nil {
-		t.Fatalf("http endpoint should be accepted: %v", err)
+func TestValidateConfigHTTPNeedsOptIn(t *testing.T) {
+	cfg := Config{Endpoint: "http://orchestrator.example/api/v1/report", Key: "diyo_x", Interval: time.Second}
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("http endpoint accepted without an http policy")
+	}
+	cfg.HTTPPolicy = HTTPPrivate
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("http to a public hostname accepted under the private policy")
+	}
+	cfg.HTTPPolicy = HTTPAny
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("http endpoint rejected under the any policy: %v", err)
+	}
+}
+
+func TestManager_PersistsHTTPPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reporter.json")
+	m := NewManager(path, Config{}, false, func(string, ...any) {})
+	if err := m.Update(Config{Endpoint: "http://10.100.0.2:8080/api/v1/report", Key: "diyo_x", Interval: time.Second, HTTPPolicy: HTTPPrivate}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	reloaded := NewManager(path, Config{}, false, func(string, ...any) {})
+	if st := reloaded.Status(); !st.Enabled || st.HTTPPolicy != HTTPPrivate {
+		t.Fatalf("reloaded status = %+v, want enabled with the private policy", st)
 	}
 }
 
@@ -230,4 +247,217 @@ func TestManager_RejectsLoosePermissions(t *testing.T) {
 	if st.Enabled || !strings.Contains(st.Error, "readable by group or others") {
 		t.Fatalf("status = %+v, want the reporter disabled with a permissions error", st)
 	}
+}
+
+func TestManager_RestartDoesNotOverlapLoops(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "reporter.json")
+	m := NewManager(path, Config{}, false, func(string, ...any) {})
+	cfg := Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      "diyo_test_secret",
+		Interval: 10 * time.Millisecond,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+		sleep:    func(context.Context, time.Duration) bool { return false },
+	}
+	if err := m.Update(cfg); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	var active, maxActive, calls atomic.Int32
+	firstEntered := make(chan struct{})
+	release := make(chan struct{})
+	secondRan := make(chan struct{})
+	m.Start(context.Background(), func() Report {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for {
+			old := maxActive.Load()
+			if n <= old || maxActive.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		switch calls.Add(1) {
+		case 1:
+			close(firstEntered)
+			<-release
+		case 2:
+			close(secondRan)
+		}
+		return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+	})
+
+	<-firstEntered
+	// Restart while the first loop is still inside its snapshot.
+	if err := m.Update(cfg); err != nil {
+		t.Fatalf("second Update: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	select {
+	case <-secondRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the restarted reporter never ran")
+	}
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("%d snapshots ran at once, want 1", got)
+	}
+	if err := m.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+}
+
+// Two restarts while the first loop is still busy: the middle loop is
+// cancelled before it ever runs, and the third must still wait for the first.
+func TestManager_DoubleRestartDoesNotOverlapLoops(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "reporter.json")
+	m := NewManager(path, Config{}, false, func(string, ...any) {})
+	cfg := Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      "diyo_test_secret",
+		Interval: 10 * time.Millisecond,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+		sleep:    func(context.Context, time.Duration) bool { return false },
+	}
+	if err := m.Update(cfg); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	var active, maxActive, calls atomic.Int32
+	firstEntered := make(chan struct{})
+	release := make(chan struct{})
+	laterRan := make(chan struct{})
+	m.Start(context.Background(), func() Report {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for {
+			old := maxActive.Load()
+			if n <= old || maxActive.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		switch calls.Add(1) {
+		case 1:
+			close(firstEntered)
+			<-release
+		case 2:
+			close(laterRan)
+		}
+		return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+	})
+
+	<-firstEntered
+	for i := 0; i < 2; i++ {
+		if err := m.Update(cfg); err != nil {
+			t.Fatalf("restart %d: %v", i+1, err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("%d snapshots ran at once before the first loop finished, want 1", got)
+	}
+	close(release)
+	select {
+	case <-laterRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the restarted reporter never ran")
+	}
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("%d snapshots ran at once, want 1", got)
+	}
+	if err := m.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+}
+
+func TestManager_ReportNowWakesTheLoop(t *testing.T) {
+	requested := make(chan struct{}, 4)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requested <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "reporter.json")
+	m := NewManager(path, Config{}, false, func(string, ...any) {})
+	if err := m.Update(Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      "diyo_test_secret",
+		// Only a ReportNow wake can produce the second post in time.
+		Interval: time.Hour,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	m.Start(context.Background(), func() Report {
+		return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+	})
+	waitFor := func(label string) {
+		t.Helper()
+		select {
+		case <-requested:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: the report never arrived", label)
+		}
+	}
+	waitFor("first post")
+
+	m.ReportNow()
+	waitFor("post after ReportNow")
+
+	// A second request while the loop is mid-report must not block the caller.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.ReportNow()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("ReportNow blocked")
+	}
+
+	if err := m.Disable(); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	// A request while no loop runs is dropped, not queued for the next one.
+	m.ReportNow()
+	if err := m.Update(Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      "diyo_test_secret",
+		Interval: time.Hour,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+	}); err != nil {
+		t.Fatalf("re-enable Update: %v", err)
+	}
+	// The stale wake is drained on restart: the next post is the immediate
+	// one every Run makes, not an extra retry.
+	select {
+	case <-requested:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the restarted loop never posted")
+	}
+	before := len(requested)
+	select {
+	case <-requested:
+		t.Fatal("a stale wake fired a second post after the restart")
+	case <-time.After(300 * time.Millisecond):
+	}
+	_ = before
 }

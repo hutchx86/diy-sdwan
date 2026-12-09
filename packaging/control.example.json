@@ -1,0 +1,4 @@
+{
+  "_comment": "Example orchestrator control key file. To use it, copy it to control.json next to the inventory (default /etc/sdwand/control.json), run chmod 600 on the copy, and put the diyo_<id>_<secret> control key in \"key\". The Settings page (Orchestrator control) writes control.json for you, and DIY_ORCHESTRATOR_CONTROL_KEY overrides it. With an empty key the control loop stays off. Never commit control.json.",
+  "key": ""
+}

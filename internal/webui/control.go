@@ -33,6 +33,9 @@ func (s *Server) ControlCapabilities() []string {
 	if s.HubWGApplier != nil && s.HubWGCache != nil {
 		caps = append(caps, "hub.apply")
 	}
+	if s.Reporter != nil {
+		caps = append(caps, "orchestrator.retry")
+	}
 	return caps
 }
 
@@ -58,9 +61,19 @@ func (s *Server) ExecuteControl(ctx context.Context, action string, params map[s
 		return s.controlPinCert(ctx, params)
 	case "hub.apply":
 		return s.controlApplyHub(ctx)
+	case "orchestrator.retry":
+		return s.controlRetryReport()
 	default:
 		return nil, fmt.Errorf("control: unsupported action %q", action)
 	}
+}
+
+func (s *Server) controlRetryReport() (any, error) {
+	if s.Reporter == nil {
+		return nil, fmt.Errorf("control: the reporter is not configured")
+	}
+	s.Reporter.ReportNow()
+	return map[string]any{"retry": true}, nil
 }
 
 func (s *Server) controlCreateSite(ctx context.Context, params map[string]any) (any, error) {

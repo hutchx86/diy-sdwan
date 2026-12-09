@@ -2,6 +2,8 @@ package webui
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -151,5 +153,57 @@ func TestControlSiteConfig(t *testing.T) {
 	config, _ := out["config"].(string)
 	if !strings.Contains(config, "[Interface]") {
 		t.Fatalf("config = %q", config)
+	}
+}
+
+func TestControlRetryActionUsesTheReporter(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	caps := strings.Join(srv.ControlCapabilities(), " ")
+	if strings.Contains(caps, "orchestrator.retry") {
+		t.Fatalf("retry advertised without a reporter: %s", caps)
+	}
+
+	rep := &fakeReporter{}
+	srv.Reporter = rep
+	caps = strings.Join(srv.ControlCapabilities(), " ")
+	if !strings.Contains(caps, "orchestrator.retry") {
+		t.Fatalf("capabilities are missing orchestrator.retry: %s", caps)
+	}
+
+	res, err := srv.ExecuteControl(context.Background(), "orchestrator.retry", nil)
+	if err != nil {
+		t.Fatalf("ExecuteControl: %v", err)
+	}
+	if retry, ok := res.(map[string]any)["retry"]; !ok || retry != true {
+		t.Fatalf("result = %#v", res)
+	}
+	if rep.retried != 1 {
+		t.Fatalf("ReportNow calls = %d", rep.retried)
+	}
+}
+
+func TestSettingsRetryReporterRoute(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	rep := &fakeReporter{}
+	srv.Reporter = rep
+
+	req := httptest.NewRequest(http.MethodPost, "/settings/reporter/retry", strings.NewReader("csrf_token=x"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("retry = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rep.retried != 1 {
+		t.Fatalf("ReportNow calls = %d", rep.retried)
+	}
+
+	srv.Reporter = nil
+	req = httptest.NewRequest(http.MethodPost, "/settings/reporter/retry", strings.NewReader("csrf_token=x"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("retry without a reporter = %d, want 503", rec.Code)
 	}
 }

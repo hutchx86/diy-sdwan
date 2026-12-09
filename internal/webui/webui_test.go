@@ -1892,9 +1892,12 @@ type fakeReporter struct {
 	updated  *reporter.Config
 	disabled bool
 	err      error
+	retried  int
 }
 
 func (f *fakeReporter) Status() reporter.Status { return f.status }
+
+func (f *fakeReporter) ReportNow() { f.retried++ }
 
 func (f *fakeReporter) Update(cfg reporter.Config) error {
 	if f.err != nil {
@@ -2023,6 +2026,41 @@ func TestSettings_UpdatesReporter(t *testing.T) {
 	}
 }
 
+func TestSettings_ReporterPassesHTTPPolicy(t *testing.T) {
+	post := func(srv *Server, allow string) *httptest.ResponseRecorder {
+		form := url.Values{
+			"enabled":   {"on"},
+			"endpoint":  {"http://10.100.0.2:8080/api/v1/report"},
+			"key":       {"diyo_k"},
+			"allowHTTP": {allow},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/settings/reporter", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+		return rec
+	}
+
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	fake := &fakeReporter{}
+	srv.Reporter = fake
+	if rec := post(srv, "private"); rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if fake.updated == nil || fake.updated.HTTPPolicy != reporter.HTTPPrivate {
+		t.Fatalf("reporter got %+v, want the private http policy", fake.updated)
+	}
+
+	fake.updated = nil
+	rec := post(srv, "sometimes")
+	if fake.updated != nil {
+		t.Fatal("an unknown http policy reached the reporter")
+	}
+	if !strings.Contains(rec.Body.String(), "unknown http policy") {
+		t.Errorf("expected an unknown-policy error on the page")
+	}
+}
+
 func TestSettings_DisablesReporter(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	fake := &fakeReporter{status: reporter.Status{Enabled: true, KeySet: true}}
@@ -2118,6 +2156,27 @@ func TestTopology_RendersStarForHubAndSpoke(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("topology page missing %q; got:\n%s", want, body)
 		}
+	}
+}
+
+func TestTopology_SyncedCardCountsSpokesOutOfTotal(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/topology", nil))
+	body := rec.Body.String()
+	if strings.Contains(body, "spokes plus hub") || strings.Contains(body, `<div class="k">Sites</div>`) {
+		t.Errorf("overview should not render the Sites KPI card; got:\n%s", body)
+	}
+	if !strings.Contains(body, "0 out of 1") {
+		t.Errorf("Synced card should show 0 out of 1 before any sync; got:\n%s", body)
+	}
+
+	srv.Status.Record("site-a", nil) // simulate a successful sync
+	rec = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/topology", nil))
+	if !strings.Contains(rec.Body.String(), "1 out of 1") {
+		t.Errorf("Synced card should show 1 out of 1 after the only spoke syncs; got:\n%s", rec.Body.String())
 	}
 }
 
@@ -2710,5 +2769,85 @@ func TestRender_IncludesSessionCSRFToken(t *testing.T) {
 
 	if !strings.Contains(rec.Body.String(), `name="csrf_token" value="csrf-123"`) {
 		t.Errorf("rendered page is missing the session CSRF token; got:\n%s", rec.Body.String())
+	}
+}
+
+type fakeControl struct {
+	calls []reporter.Status
+	loop  control.LoopStatus
+}
+
+func (f *fakeControl) Reconfigure(st reporter.Status) error {
+	f.calls = append(f.calls, st)
+	return nil
+}
+
+func (f *fakeControl) Status() control.LoopStatus { return f.loop }
+
+func postSettings(t *testing.T, srv *Server, path string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSettings_RefusesControlKeyTheLoopCannotUse(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	ctl := &fakeControl{}
+	srv.Control = ctl
+	// The fake reporter allows what the real one would refuse, standing in
+	// for a reporter configured before the http policy existed.
+	srv.Reporter = &fakeReporter{status: reporter.Status{
+		Enabled: true, Endpoint: "http://orchestrator.example/api/v1/report",
+	}}
+	rec := postSettings(t, srv, "/settings/control", url.Values{"controlKey": {"diyo_test_key"}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "https") {
+		t.Fatalf("status = %d, want the settings page with the scheme error; body:\n%s", rec.Code, rec.Body.String())
+	}
+	if key, _ := control.LoadKeyFile(srv.ControlKeyPath); key != "" {
+		t.Fatalf("unusable key was stored: %q", key)
+	}
+	if len(ctl.calls) != 0 {
+		t.Fatalf("control loop reconfigured after a refused key")
+	}
+}
+
+func TestSettings_ReconfiguresControlLoop(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	ctl := &fakeControl{loop: control.LoopStatus{Error: "control: loop broke"}}
+	srv.Control = ctl
+	srv.Reporter = &fakeReporter{status: reporter.Status{
+		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
+	}}
+
+	if rec := postSettings(t, srv, "/settings/control", url.Values{"controlKey": {"diyo_test_key"}}); rec.Code != http.StatusFound {
+		t.Fatalf("save key: status = %d", rec.Code)
+	}
+	if rec := postSettings(t, srv, "/settings/reporter", url.Values{
+		"enabled": {"1"}, "endpoint": {"https://other.example/api/v1/report"}, "key": {"diyr_x"},
+	}); rec.Code != http.StatusFound {
+		t.Fatalf("update reporter: status = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
+	if rec := postSettings(t, srv, "/settings/reporter", url.Values{}); rec.Code != http.StatusFound {
+		t.Fatalf("disable reporter: status = %d", rec.Code)
+	}
+	if rec := postSettings(t, srv, "/settings/control", url.Values{"clear": {"1"}}); rec.Code != http.StatusFound {
+		t.Fatalf("clear key: status = %d", rec.Code)
+	}
+	if len(ctl.calls) != 4 {
+		t.Fatalf("control loop reconfigured %d times, want 4", len(ctl.calls))
+	}
+	if got := ctl.calls[1].Endpoint; got != "https://other.example/api/v1/report" {
+		t.Fatalf("reconfigured with endpoint %q, want the new one", got)
+	}
+
+	page := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/settings", nil))
+	if !strings.Contains(page.Body.String(), "control: loop broke") {
+		t.Errorf("settings page does not show the control loop error")
 	}
 }

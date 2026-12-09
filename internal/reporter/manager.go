@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -36,6 +37,9 @@ type Status struct {
 	KeySet   bool
 	ReadOnly bool
 	Error    string
+	// HTTPPolicy is the active plain-http policy; the control loop applies
+	// the same one to the endpoint it derives from Endpoint.
+	HTTPPolicy HTTPPolicy
 }
 
 // fileConfig is the on-disk shape of reporter.json. It is written 0600 next
@@ -45,6 +49,7 @@ type fileConfig struct {
 	Key             string `json:"key"`
 	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
 	CAFile          string `json:"caFile,omitempty"`
+	AllowHTTP       string `json:"allowHTTP,omitempty"`
 }
 
 // Manager owns the reporter's configuration and the goroutine that posts.
@@ -65,6 +70,23 @@ type Manager struct {
 	parent   context.Context
 	snapshot func() Report
 	cancel   context.CancelFunc
+	// wake carries ReportNow requests to the running loop. Buffered at one
+	// so a request never blocks the control executor.
+	wake chan struct{}
+	// done closes when the most recently started Run returns. A restart
+	// starts the next Run only after it, so two loops never overlap: the
+	// snapshot function is not safe for concurrent use, and two loops would
+	// both write the outage file.
+	done chan struct{}
+}
+
+// ReportNow asks the running loop to post one report immediately. It is the
+// agent-side effect of the orchestrator's orchestrator.retry action.
+func (m *Manager) ReportNow() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
 }
 
 // NewManager loads the environment configuration or reporter.json. A corrupt
@@ -80,6 +102,7 @@ func NewManager(path string, envCfg Config, envSet bool, logf func(format string
 		envSet: envSet,
 		logf:   logf,
 		source: SourceDisabled,
+		wake:   make(chan struct{}, 1),
 	}
 	if envSet {
 		m.cfg = envCfg
@@ -132,6 +155,8 @@ func (m *Manager) Status() Status {
 		KeySet:   m.cfg.Key != "",
 		ReadOnly: m.envSet,
 		Error:    m.loadErr,
+
+		HTTPPolicy: m.cfg.HTTPPolicy,
 	}
 }
 
@@ -211,27 +236,61 @@ func (m *Manager) restartLocked() {
 	if cfg.logf == nil {
 		cfg.logf = m.logf
 	}
-	go Run(ctx, cfg, m.snapshot)
+	// Drop a wake request that arrived while no loop was running: a fresh
+	// loop should not fire a report for a stale retry.
+	select {
+	case <-m.wake:
+	default:
+	}
+	cfg.Wake = m.wake
+	prev := m.done
+	done := make(chan struct{})
+	m.done = done
+	snapshot := m.snapshot
+	go func() {
+		defer close(done)
+		if prev != nil {
+			// The previous loop was cancelled above; wait for it outside
+			// the lock so a slow snapshot cannot stall the settings page.
+			// Wait even if this loop is cancelled meanwhile: closing done
+			// early would let the next loop start while prev still runs.
+			<-prev
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		Run(ctx, cfg, snapshot)
+	}()
 }
 
 func loadFile(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
-	info, err := os.Stat(path)
+	defer file.Close()
+	// Check the mode on the opened file, so it is the file that is read.
+	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("%s must not be readable by group or others (mode %04o)", path, info.Mode().Perm())
 	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
 	var fc fileConfig
 	if err := json.Unmarshal(data, &fc); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	policy, err := ParseHTTPPolicy(fc.AllowHTTP)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: allowHTTP: %w", path, err)
 	}
 	cfg := Config{
 		Endpoint: strings.TrimSpace(fc.Endpoint),
@@ -239,6 +298,8 @@ func loadFile(path string) (*Config, error) {
 		Interval: time.Duration(fc.IntervalSeconds) * time.Second,
 		CAFile:   strings.TrimSpace(fc.CAFile),
 		Timeout:  defaultTimeout,
+
+		HTTPPolicy: policy,
 	}
 	if cfg.Endpoint == "" && cfg.Key == "" {
 		return nil, nil // an empty file means disabled, not corrupt
@@ -258,6 +319,7 @@ func writeFile(path string, cfg Config) error {
 		Key:             cfg.Key,
 		IntervalSeconds: int(cfg.Interval / time.Second),
 		CAFile:          cfg.CAFile,
+		AllowHTTP:       string(cfg.HTTPPolicy),
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding %s: %w", path, err)

@@ -184,14 +184,36 @@ func normalizeCIDR(value string) (string, error) {
 	return network.String(), nil
 }
 
-// Runner runs one command. Tests substitute a recorder; production uses the
-// real iptables binary.
-type Runner func(ctx context.Context, name string, args ...string) error
+// Runner runs one command and returns its standard output. Tests substitute
+// a simulator; production uses the real iptables binary.
+type Runner func(ctx context.Context, name string, args ...string) (string, error)
 
 // Reconciler applies the rules to the local hub.
 type Reconciler struct {
 	Iface  string
 	Runner Runner
+}
+
+// replySpec exempts reply-direction packets from the drops. A rule drops new
+// flows from Source to Dest; without this, it would also drop Source's
+// replies to a connection Dest opened, so a one-way block ("a may not reach
+// b") would break b -> a as well. A reply-direction packet only exists for a
+// connection whose first packet was accepted, so this lets nothing through
+// that the policy denies. Original-direction packets of a connection opened
+// before the policy changed are still dropped, so a new block cuts existing
+// sessions in the blocked direction too.
+func replySpec(iface string) []string {
+	return []string{"-i", iface, "-o", iface,
+		"-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "--ctdir", "REPLY",
+		"-j", "RETURN"}
+}
+
+func dropSpec(iface string, rule Rule) []string {
+	return []string{"-i", iface, "-o", iface, "-s", rule.Source, "-d", rule.Dest, "-j", "DROP"}
+}
+
+func ipt(args ...string) []string {
+	return append([]string{"-w", "5"}, args...)
 }
 
 // Apply builds the desired rules in the idle shadow chain, then switches the
@@ -202,23 +224,24 @@ func (r Reconciler) Apply(ctx context.Context, rules []Rule) error {
 	iface := r.iface()
 
 	for _, chain := range []string{Chain, rulesA, rulesB} {
-		if run(ctx, "iptables", "-w", "5", "-n", "-L", chain) == nil {
+		if _, err := run(ctx, "iptables", ipt("-n", "-L", chain)...); err == nil {
 			continue
 		}
-		if err := run(ctx, "iptables", "-w", "5", "-N", chain); err != nil {
+		if _, err := run(ctx, "iptables", ipt("-N", chain)...); err != nil {
 			return fmt.Errorf("hubfw: create chain %s: %w", chain, err)
 		}
 	}
 
 	active, next := activeChain(ctx, run)
 
-	if err := run(ctx, "iptables", "-w", "5", "-F", next); err != nil {
+	if _, err := run(ctx, "iptables", ipt("-F", next)...); err != nil {
 		return fmt.Errorf("hubfw: flush chain %s: %w", next, err)
 	}
+	if _, err := run(ctx, "iptables", ipt(append([]string{"-A", next}, replySpec(iface)...)...)...); err != nil {
+		return fmt.Errorf("hubfw: add reply exemption to %s: %w", next, err)
+	}
 	for _, rule := range rules {
-		if err := run(ctx, "iptables", "-w", "5", "-A", next,
-			"-i", iface, "-o", iface,
-			"-s", rule.Source, "-d", rule.Dest, "-j", "DROP"); err != nil {
+		if _, err := run(ctx, "iptables", ipt(append([]string{"-A", next}, dropSpec(iface, rule)...)...)...); err != nil {
 			return fmt.Errorf("hubfw: add %s -> %s: %w", rule.Source, rule.Dest, err)
 		}
 	}
@@ -227,55 +250,225 @@ func (r Reconciler) Apply(ctx context.Context, rules []Rule) error {
 		// First apply, or a dispatcher left empty by an earlier failed
 		// first run. There is no previous policy to preserve, so reset any
 		// leftover layout and install the single jump.
-		if err := run(ctx, "iptables", "-w", "5", "-F", Chain); err != nil {
+		if _, err := run(ctx, "iptables", ipt("-F", Chain)...); err != nil {
 			return fmt.Errorf("hubfw: reset chain %s: %w", Chain, err)
 		}
-		if err := run(ctx, "iptables", "-w", "5", "-A", Chain, "-j", next); err != nil {
+		if _, err := run(ctx, "iptables", ipt("-A", Chain, "-j", next)...); err != nil {
 			return fmt.Errorf("hubfw: set chain %s: %w", Chain, err)
 		}
 	} else {
 		// Replace the one dispatcher rule in place. The idle chain is fully
 		// populated by now, so a packet sees either the old rule set or the
 		// new one, never neither.
-		if err := run(ctx, "iptables", "-w", "5", "-R", Chain, "1", "-j", next); err != nil {
+		if _, err := run(ctx, "iptables", ipt("-R", Chain, "1", "-j", next)...); err != nil {
 			return fmt.Errorf("hubfw: switch chain %s to %s: %w", Chain, next, err)
 		}
-		_ = run(ctx, "iptables", "-w", "5", "-F", active)
+		_, _ = run(ctx, "iptables", ipt("-F", active)...)
+		if err := trimDispatcher(ctx, run); err != nil {
+			return fmt.Errorf("hubfw: trim chain %s: %w", Chain, err)
+		}
 	}
 
-	// Reinsert at position 1 so the drops run before any stock FORWARD rules.
-	_ = run(ctx, "iptables", "-w", "5", "-D", "FORWARD", "-j", Chain)
-	if err := run(ctx, "iptables", "-w", "5", "-I", "FORWARD", "1", "-j", Chain); err != nil {
-		return fmt.Errorf("hubfw: hook FORWARD: %w", err)
+	return r.ensureHook(ctx, run)
+}
+
+// Intact reports whether the enforcement Apply installed still matches rules:
+// the FORWARD hook is first and unique, the dispatcher has one jump to a
+// shadow chain, and that chain contains exactly the reply exemption and the
+// expected drops. Another tool flushing or editing any part of the layout
+// fails this check, and the caller re-applies.
+func (r Reconciler) Intact(ctx context.Context, rules []Rule) bool {
+	run := r.runner()
+	positions, simpleFirst, err := hookPositions(ctx, run)
+	if err != nil || len(positions) != 1 || positions[0] != 1 || !simpleFirst {
+		return false
+	}
+	dispatcher, err := chainRules(ctx, run, Chain)
+	if err != nil || len(dispatcher) != 1 {
+		return false
+	}
+	active := strings.TrimPrefix(dispatcher[0], "-j ")
+	if active != rulesA && active != rulesB {
+		return false
+	}
+	got, err := chainRules(ctx, run, active)
+	if err != nil {
+		return false
+	}
+	want := make([][]string, 0, len(rules)+1)
+	want = append(want, replySpec(r.iface()))
+	for _, rule := range rules {
+		want = append(want, dropSpec(r.iface(), rule))
+	}
+	if len(got) != len(want) {
+		return false
+	}
+	// Compare every rule, in order, not just the count: a foreign -R that
+	// turns a DROP into an ACCEPT or rewrites an address keeps the count.
+	for i := range want {
+		if canonicalRule(strings.Fields(got[i])) != canonicalRule(want[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalRule turns a rule spec into a form that does not depend on the
+// option order or the order inside comma lists. iptables -S prints options
+// in its own order (addresses before interfaces) and may reorder a ctstate
+// list, so the spec Apply passed and the line -S prints differ as text even
+// when they are the same rule.
+func canonicalRule(fields []string) string {
+	var opts []string
+	negate := false
+	for _, f := range fields {
+		switch {
+		case f == "!":
+			negate = true
+		case strings.HasPrefix(f, "-"):
+			opt := f
+			if negate {
+				opt = "! " + f
+				negate = false
+			}
+			opts = append(opts, opt)
+		case len(opts) > 0:
+			if strings.Contains(f, ",") {
+				items := strings.Split(f, ",")
+				sort.Strings(items)
+				f = strings.Join(items, ",")
+			}
+			opts[len(opts)-1] += " " + f
+		default:
+			opts = append(opts, f)
+		}
+	}
+	sort.Strings(opts)
+	return strings.Join(opts, "\x00")
+}
+
+// chainRules returns the rules in one user chain, without the chain name.
+func chainRules(ctx context.Context, run Runner, chain string) ([]string, error) {
+	out, err := run(ctx, "iptables", ipt("-S", chain)...)
+	if err != nil {
+		return nil, err
+	}
+	prefix := "-A " + chain + " "
+	var rules []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, prefix) {
+			rules = append(rules, strings.TrimPrefix(line, prefix))
+		}
+	}
+	return rules, nil
+}
+
+// trimDispatcher leaves only the first dispatcher rule. A foreign tool can
+// append or leave extra jumps; keeping them would evaluate stale shadow
+// chains after the switch.
+func trimDispatcher(ctx context.Context, run Runner) error {
+	rules, err := chainRules(ctx, run, Chain)
+	if err != nil {
+		return err
+	}
+	for len(rules) > 1 {
+		if _, err := run(ctx, "iptables", ipt("-D", Chain, "2")...); err != nil {
+			return err
+		}
+		rules = rules[1:]
 	}
 	return nil
+}
+
+// ensureHook makes the jump to Chain the first FORWARD rule, exactly once.
+// It inserts the new jump before deleting any old one, so there is no moment
+// without a hook.
+func (r Reconciler) ensureHook(ctx context.Context, run Runner) error {
+	positions, simpleFirst, err := hookPositions(ctx, run)
+	if err != nil {
+		return fmt.Errorf("hubfw: list FORWARD: %w", err)
+	}
+	if len(positions) == 1 && positions[0] == 1 && simpleFirst {
+		return nil
+	}
+	if !simpleFirst {
+		if _, err := run(ctx, "iptables", ipt("-I", "FORWARD", "1", "-j", Chain)...); err != nil {
+			return fmt.Errorf("hubfw: hook FORWARD: %w", err)
+		}
+		for i := range positions {
+			positions[i]++
+		}
+	} else {
+		positions = positions[1:]
+	}
+	// Delete the surplus jumps from the bottom up, so earlier positions do
+	// not shift while deleting.
+	for i := len(positions) - 1; i >= 0; i-- {
+		if _, err := run(ctx, "iptables", ipt("-D", "FORWARD", fmt.Sprint(positions[i]))...); err != nil {
+			return fmt.Errorf("hubfw: remove duplicate FORWARD hook: %w", err)
+		}
+	}
+	return nil
+}
+
+// hookPositions returns the 1-based FORWARD positions of every jump to Chain,
+// plus whether the first FORWARD rule is the exact plain hook. A hook with
+// extra matches still targets Chain but is not something Apply installed, so
+// it must be replaced rather than treated as already correct.
+func hookPositions(ctx context.Context, run Runner) ([]int, bool, error) {
+	out, err := run(ctx, "iptables", ipt("-S", "FORWARD")...)
+	if err != nil {
+		return nil, false, err
+	}
+	var positions []int
+	pos := 0
+	simpleFirst := false
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "-A FORWARD ") {
+			continue
+		}
+		pos++
+		if pos == 1 {
+			simpleFirst = line == "-A FORWARD -j "+Chain
+		}
+		if strings.HasSuffix(line, "-j "+Chain) {
+			positions = append(positions, pos)
+		}
+	}
+	return positions, simpleFirst, nil
 }
 
 // activeChain reports which shadow chain the dispatcher currently points at.
 // An empty dispatcher (first run, or a leftover from an older layout) reports
 // no active chain.
 func activeChain(ctx context.Context, run Runner) (active, next string) {
-	if run(ctx, "iptables", "-w", "5", "-C", Chain, "-j", rulesA) == nil {
+	if _, err := run(ctx, "iptables", ipt("-C", Chain, "-j", rulesA)...); err == nil {
 		return rulesA, rulesB
 	}
-	if run(ctx, "iptables", "-w", "5", "-C", Chain, "-j", rulesB) == nil {
+	if _, err := run(ctx, "iptables", ipt("-C", Chain, "-j", rulesB)...); err == nil {
 		return rulesB, rulesA
 	}
 	return "", rulesA
 }
 
-// Clear removes the FORWARD hook and all three chains. Missing pieces are
+// Clear removes every FORWARD hook and all three chains. Missing pieces are
 // ignored. The dispatcher must be emptied and deleted before the shadow
 // chains, otherwise it still references them and iptables refuses to delete
 // them.
 func (r Reconciler) Clear(ctx context.Context) {
 	run := r.runner()
-	_ = run(ctx, "iptables", "-w", "5", "-D", "FORWARD", "-j", Chain)
-	_ = run(ctx, "iptables", "-w", "5", "-F", Chain)
-	_ = run(ctx, "iptables", "-w", "5", "-X", Chain)
+	if positions, _, err := hookPositions(ctx, run); err == nil {
+		for i := len(positions) - 1; i >= 0; i-- {
+			_, _ = run(ctx, "iptables", ipt("-D", "FORWARD", fmt.Sprint(positions[i]))...)
+		}
+	}
+	_, _ = run(ctx, "iptables", ipt("-F", Chain)...)
+	_, _ = run(ctx, "iptables", ipt("-X", Chain)...)
 	for _, chain := range []string{rulesA, rulesB} {
-		_ = run(ctx, "iptables", "-w", "5", "-F", chain)
-		_ = run(ctx, "iptables", "-w", "5", "-X", chain)
+		_, _ = run(ctx, "iptables", ipt("-F", chain)...)
+		_, _ = run(ctx, "iptables", ipt("-X", chain)...)
 	}
 }
 
@@ -293,15 +486,17 @@ func (r Reconciler) iface() string {
 	return r.Iface
 }
 
-func execRunner(ctx context.Context, name string, args ...string) error {
+func execRunner(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
-			return err
+			return stdout.String(), err
 		}
-		return fmt.Errorf("%w: %s", err, msg)
+		return stdout.String(), fmt.Errorf("%w: %s", err, msg)
 	}
-	return nil
+	return stdout.String(), nil
 }

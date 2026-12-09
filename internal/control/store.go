@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,15 +16,31 @@ type keyFile struct {
 	Key string `json:"key"`
 }
 
-// LoadKeyFile returns the stored control key, or "" when the file is absent.
+// LoadKeyFile returns the stored control key, or "" when the file is absent
+// or holds no key. The file must be mode 0600 or stricter.
 func LoadKeyFile(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", nil
 	}
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
+	if err != nil {
+		return "", fmt.Errorf("control: read key file: %w", err)
+	}
+	defer file.Close()
+	// Same rule as the inventory, passwd.json and reporter.json: a secret
+	// readable by anyone else is refused rather than trusted. The mode is
+	// checked on the opened file, so it is the file that is then read.
+	info, err := file.Stat()
+	if err != nil {
+		return "", fmt.Errorf("control: stat key file: %w", err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("control: %s must not be readable by group or others (mode %04o)", path, info.Mode().Perm())
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 1<<16))
 	if err != nil {
 		return "", fmt.Errorf("control: read key file: %w", err)
 	}

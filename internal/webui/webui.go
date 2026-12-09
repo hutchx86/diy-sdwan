@@ -69,6 +69,18 @@ type Reporter interface {
 	Status() reporter.Status
 	Update(reporter.Config) error
 	Disable() error
+	// ReportNow posts one report immediately; it backs the
+	// orchestrator.retry control action.
+	ReportNow()
+}
+
+// ControlLoop is the settings page's handle on the control loop. The
+// production implementation is *control.Manager. Reconfigure is called after
+// every reporter or control key change, so the loop follows the settings
+// without a restart.
+type ControlLoop interface {
+	Reconfigure(reporter.Status) error
+	Status() control.LoopStatus
 }
 
 // Server holds everything the handlers need. InvPath is re-read on every
@@ -119,6 +131,9 @@ type Server struct {
 	Reporter Reporter
 	// ControlKeyPath is control.json. Empty disables the control key form.
 	ControlKeyPath string
+	// Control is the running control loop, or nil when there is none (tests,
+	// CLI-only use).
+	Control ControlLoop
 	// ControlKeyEnvSet is true when DIY_ORCHESTRATOR_CONTROL_KEY wins.
 	ControlKeyEnvSet bool
 }
@@ -208,6 +223,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /sites/{id}/delete", s.handleDeleteSite)
 	mux.HandleFunc("GET /settings", s.handleSettingsForm)
 	mux.HandleFunc("POST /settings/reporter", s.handleUpdateReporter)
+	mux.HandleFunc("POST /settings/reporter/retry", s.handleRetryReporter)
 	mux.HandleFunc("POST /settings/control", s.handleUpdateControlKey)
 	mux.HandleFunc("POST /theme", s.handleSetTheme)
 	mux.HandleFunc("GET /topology", s.handleTopology)
@@ -1326,10 +1342,27 @@ func (s *Server) renderSettingsWithControlError(w http.ResponseWriter, r *http.R
 	}
 	data["ControlKeySet"] = set
 	data["ControlKeyManagedByEnv"] = s.ControlKeyEnvSet
+	if s.Control != nil {
+		loop := s.Control.Status()
+		data["ControlLoop"] = loop
+		if controlErr == "" {
+			controlErr = loop.Error
+		}
+	}
 	if controlErr != "" {
 		data["ControlKeyError"] = controlErr
 	}
 	s.render(w, r, settingsTmpl, data)
+}
+
+// reconfigureControl re-derives the control loop after a reporter or key
+// change. Its error is not returned: the change itself succeeded, and the
+// settings page shows the loop's error from Control.Status.
+func (s *Server) reconfigureControl() {
+	if s.Control == nil || s.Reporter == nil {
+		return
+	}
+	_ = s.Control.Reconfigure(s.Reporter.Status())
 }
 
 func (s *Server) controlKeySet() (bool, string) {
@@ -1354,6 +1387,8 @@ type reporterView struct {
 	KeySet          bool
 	ReadOnly        bool
 	Error           string
+	// HTTPPolicy is "never", "private" or "any".
+	HTTPPolicy string
 }
 
 func (s *Server) reporterView(errMsg string) *reporterView {
@@ -1374,11 +1409,27 @@ func (s *Server) reporterView(errMsg string) *reporterView {
 		KeySet:          st.KeySet,
 		ReadOnly:        st.ReadOnly,
 		Error:           st.Error,
+		HTTPPolicy:      st.HTTPPolicy.String(),
 	}
 	if errMsg != "" {
 		view.Error = errMsg
 	}
 	return view
+}
+
+// handleRetryReporter posts one report immediately. It backs the Retry now
+// button on the settings page and is harmless when no loop is running.
+func (s *Server) handleRetryReporter(w http.ResponseWriter, r *http.Request) {
+	if s.Reporter == nil {
+		http.Error(w, "orchestrator reporter is not available in this configuration", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	s.Reporter.ReportNow()
+	http.Redirect(w, r, "/settings", http.StatusFound)
 }
 
 // handleUpdateReporter saves the orchestrator reporter configuration. The
@@ -1399,6 +1450,7 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 			s.renderSettings(w, r, s.reporterView(err.Error()))
 			return
 		}
+		s.reconfigureControl()
 		http.Redirect(w, r, "/settings", http.StatusFound)
 		return
 	}
@@ -1417,26 +1469,34 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		interval = n
 	}
 
+	policy, policyErr := reporter.ParseHTTPPolicy(r.FormValue("allowHTTP"))
 	cfg := reporter.Config{
-		Endpoint: strings.TrimSpace(r.FormValue("endpoint")),
-		Key:      strings.TrimSpace(r.FormValue("key")),
-		Interval: time.Duration(interval) * time.Second,
-		CAFile:   strings.TrimSpace(r.FormValue("caFile")),
+		Endpoint:   strings.TrimSpace(r.FormValue("endpoint")),
+		Key:        strings.TrimSpace(r.FormValue("key")),
+		Interval:   time.Duration(interval) * time.Second,
+		CAFile:     strings.TrimSpace(r.FormValue("caFile")),
+		HTTPPolicy: policy,
 	}
-	if err := s.Reporter.Update(cfg); err != nil {
+	err := policyErr
+	if err == nil {
+		err = s.Reporter.Update(cfg)
+	}
+	if err != nil {
 		view := s.reporterView(err.Error())
 		view.Enabled = true
 		view.Endpoint = cfg.Endpoint
 		view.IntervalSeconds = interval
 		view.CAFile = cfg.CAFile
+		view.HTTPPolicy = policy.String()
 		s.renderSettings(w, r, view)
 		return
 	}
+	s.reconfigureControl()
 	http.Redirect(w, r, "/settings", http.StatusFound)
 }
 
-// handleUpdateControlKey stores the orchestrator control key. A restart
-// applies it: the control loop is started once with the daemon.
+// handleUpdateControlKey stores or clears the orchestrator control key and
+// reconfigures the running control loop, so the change applies at once.
 func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) {
 	if s.ControlKeyEnvSet {
 		s.renderSettingsWithControlError(w, r, s.reporterView(""),
@@ -1457,6 +1517,10 @@ func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) 
 	} else if key := strings.TrimSpace(r.FormValue("controlKey")); key != "" {
 		if s.Reporter == nil || strings.TrimSpace(s.Reporter.Status().Endpoint) == "" {
 			opErr = errors.New("Set and save the report endpoint before adding a control key.")
+		} else if err := control.CheckKey(s.Reporter.Status(), key); err != nil {
+			// Refuse a key the loop could not use, rather than storing it
+			// and failing later.
+			opErr = err
 		} else {
 			opErr = control.SaveKeyFile(s.ControlKeyPath, key)
 		}
@@ -1465,6 +1529,7 @@ func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) 
 		s.renderSettingsWithControlError(w, r, s.reporterView(""), opErr.Error())
 		return
 	}
+	s.reconfigureControl()
 	http.Redirect(w, r, "/settings", http.StatusFound)
 }
 
@@ -1724,9 +1789,7 @@ type topologyView struct {
 	Topology    site.Topology
 	Unsupported bool // true when Topology isn't hub-and-spoke, star view only makes sense there
 	HasHub      bool
-	// SiteCount includes the hub; SpokeCount and the status counts are
-	// used by the overview KPI strip.
-	SiteCount      int
+	// SpokeCount and the status counts are used by the overview KPI strip.
 	SpokeCount     int
 	HealthyCount   int
 	AttentionCount int
@@ -1767,7 +1830,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	view := topologyView{Topology: inv.Topology, SiteCount: len(inv.Sites)}
+	view := topologyView{Topology: inv.Topology}
 	if inv.Topology != site.TopologyHubSpoke {
 		view.Unsupported = true
 		s.render(w, r, topologyTmpl, map[string]any{"Title": "overview", "View": view, "ThroughputPollMillis": throughputPollMillis})

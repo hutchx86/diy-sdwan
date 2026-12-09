@@ -11,3 +11,9 @@
 # UI-managed reporter configuration contains the report key
 /reporter.json
 /.reporter-*.json.tmp
+/reporter-outage.json
+/.reporter-outage-*.tmp
+
+# UI-managed control key (see packaging/control.example.json)
+/control.json
+/.control-*

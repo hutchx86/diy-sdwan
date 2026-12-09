@@ -17,6 +17,7 @@
       <dt>Endpoint</dt><dd>{{if .Endpoint}}<code>{{.Endpoint}}</code>{{else}}<span class="muted">none</span>{{end}}</dd>
       <dt>Interval</dt><dd>{{.IntervalSeconds}}s</dd>
       <dt>Report key</dt><dd>{{if .KeySet}}set{{else}}not set{{end}}</dd>
+      <dt>Plain HTTP</dt><dd>{{.HTTPPolicy}}</dd>
     </dl>
   {{else}}
     <p class="hint">Posts a <code>diy.info/v1</code> monitoring report to a diy-orchestrator. The report key is stored in <code>reporter.json</code> with mode 0600, is never shown again and is not included in a backup bundle. Leave the key blank to keep the stored one.</p>
@@ -26,7 +27,15 @@
         <div class="field wide">
           <label for="reporter-endpoint">Report endpoint</label>
           <input id="reporter-endpoint" name="endpoint" value="{{.Endpoint}}" placeholder="https://orchestrator.example/api/v1/report">
-          <p class="hint">HTTP is allowed for local testing; use HTTPS on a real network.</p>
+        </div>
+        <div class="field wide">
+          <label for="reporter-http">Plain HTTP</label>
+          <select id="reporter-http" name="allowHTTP">
+            <option value="never" {{if eq .HTTPPolicy "never"}}selected{{end}}>never (HTTPS only)</option>
+            <option value="private" {{if eq .HTTPPolicy "private"}}selected{{end}}>localhost and private/loopback IPs only</option>
+            <option value="any" {{if eq .HTTPPolicy "any"}}selected{{end}}>any host (insecure)</option>
+          </select>
+          <p class="hint">The report and control keys are sent as bearer tokens, and the control loop runs what the orchestrator sends. Over plain HTTP anyone on the path can read the keys and send commands. "Private" accepts only <code>localhost</code> or a literal loopback, RFC 1918, <code>fc00::/7</code> or <code>100.64.0.0/10</code> address, such as the WireGuard overlay. The control loop uses the same setting.</p>
         </div>
         <div class="field">
           <label for="reporter-interval">Interval (seconds)</label>
@@ -43,6 +52,10 @@
         </div>
       </div>
       <div class="actions"><button type="submit" class="primary">Save reporter</button></div>
+    </form>
+    <form method="post" action="/settings/reporter/retry"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+      <div class="actions"><button type="submit">Retry now</button></div>
+      <p class="hint">Posts one report immediately instead of waiting out the interval or a backoff.</p>
     </form>
   {{end}}
 </section>
@@ -68,7 +81,8 @@
       </div>
     </form>
   {{end}}
-  <p class="hint">Restart sdwand after changing this key; the control loop starts with the daemon.</p>
+  {{with .ControlLoop}}<dl><dt>Control loop</dt><dd>{{if .Running}}polling {{.Endpoint}}{{else}}off{{end}}</dd></dl>{{end}}
+  <p class="hint">Changes to this key or to the report endpoint apply to the control loop at once.</p>
 </section>
 
 <section class="panel">

@@ -134,20 +134,22 @@ func NewCSRFToken() (string, error) {
 }
 
 // ValidateCSRF reports whether r carries s's CSRF token. Safe methods pass
-// without a token. The token may arrive in the X-CSRF-Token header, the
-// csrf_token query parameter, or a urlencoded form field. Multipart
-// requests must use the header or query so this check does not read the
-// body before the handler's size limit applies.
+// without a token. The token may arrive in the X-CSRF-Token header or a
+// urlencoded form field. Multipart requests may also use the csrf_token
+// query parameter, so this check does not read the body before the
+// handler's size limit applies. Other requests may not: a token in a URL
+// can end up in proxy and access logs.
 func ValidateCSRF(r *http.Request, s Session) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
 		return true
 	}
+	multipart := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data")
 	token := r.Header.Get("X-CSRF-Token")
-	if token == "" {
+	if token == "" && multipart {
 		token = r.URL.Query().Get("csrf_token")
 	}
-	if token == "" && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+	if token == "" && !multipart {
 		if err := r.ParseForm(); err == nil {
 			token = r.PostFormValue("csrf_token")
 		}

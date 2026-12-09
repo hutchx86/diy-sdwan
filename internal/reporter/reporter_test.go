@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -353,6 +354,21 @@ func TestBuild_WgstatsUnavailable(t *testing.T) {
 	}
 }
 
+func TestPrivateHTTPEndpointDisablesProxy(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://proxy.example:3128")
+	client, err := (Config{Endpoint: "http://10.0.0.5/api/v1/report"}).client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport = %T", client.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("plain HTTP endpoint still uses the environment proxy")
+	}
+}
+
 func TestConfigFromEnv(t *testing.T) {
 	const endpoint = "https://orchestrator.example/api/v1/report"
 	const key = "diyo_test_secret"
@@ -426,15 +442,34 @@ func TestConfigFromEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("http endpoint accepted", func(t *testing.T) {
+	t.Run("http endpoint refused without opt-in", func(t *testing.T) {
 		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
 		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIY_ORCHESTRATOR_ALLOW_HTTP", "")
+		if _, _, err := ConfigFromEnv(); err == nil {
+			t.Fatal("http endpoint accepted without DIY_ORCHESTRATOR_ALLOW_HTTP")
+		}
+	})
+
+	t.Run("http endpoint accepted with opt-in", func(t *testing.T) {
+		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
+		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIY_ORCHESTRATOR_ALLOW_HTTP", "any")
 		cfg, on, err := ConfigFromEnv()
 		if err != nil || !on {
 			t.Fatalf("http endpoint: on=%v err=%v", on, err)
 		}
-		if cfg.Endpoint != "http://orchestrator.example/api/v1/report" {
-			t.Errorf("endpoint = %q", cfg.Endpoint)
+		if cfg.HTTPPolicy != HTTPAny {
+			t.Errorf("HTTPPolicy = %q, want any", cfg.HTTPPolicy)
+		}
+	})
+
+	t.Run("unknown http policy", func(t *testing.T) {
+		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIY_ORCHESTRATOR_ALLOW_HTTP", "yes")
+		if _, _, err := ConfigFromEnv(); err == nil {
+			t.Fatal("an unknown DIY_ORCHESTRATOR_ALLOW_HTTP value was accepted")
 		}
 	})
 
@@ -522,7 +557,7 @@ func TestPostOnceAccepted(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := postOnce(context.Background(), srv.Client(), srv.URL+"/api/v1/report", key, body)
+	res, err := postOnce(context.Background(), srv.Client(), srv.URL+"/api/v1/report", HTTPNever, key, body)
 	if err != nil {
 		t.Fatalf("postOnce: %v", err)
 	}
@@ -827,10 +862,12 @@ func TestParseRetryAfter(t *testing.T) {
 		want time.Duration
 	}{
 		{"seconds", "2", 2 * time.Second},
+		{"capped seconds", "86400", 15 * time.Minute},
 		{"empty", "", 0},
 		{"garbage", "soon", 0},
 		{"past date", now.Add(-time.Minute).Format(http.TimeFormat), 0},
 		{"future date", now.Add(10 * time.Second).Format(http.TimeFormat), 10 * time.Second},
+		{"capped date", now.Add(24 * time.Hour).Format(http.TimeFormat), 15 * time.Minute},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -938,4 +975,214 @@ func mustEntity(t *testing.T, entities []Entity, id string) Entity {
 		t.Fatalf("entity %q not found in %+v", id, entities)
 	}
 	return e
+}
+
+func TestPostOnceRefusesDisallowedScheme(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	// srv.URL is http://127.0.0.1:port: refused by default, allowed by the
+	// private policy.
+	if _, err := postOnce(context.Background(), srv.Client(), srv.URL+"/api/v1/report", HTTPNever, "diyo_k", []byte("{}")); err == nil {
+		t.Fatal("postOnce sent the key over plain http without an http policy")
+	}
+	if called {
+		t.Fatal("the request reached the server")
+	}
+	res, err := postOnce(context.Background(), srv.Client(), srv.URL+"/api/v1/report", HTTPPrivate, "diyo_k", []byte("{}"))
+	if err != nil || res.Status != http.StatusAccepted {
+		t.Fatalf("loopback http under the private policy: status %d, err %v", res.Status, err)
+	}
+}
+
+func TestCheckEndpointScheme(t *testing.T) {
+	cases := []struct {
+		url    string
+		policy HTTPPolicy
+		ok     bool
+	}{
+		{"https://orch.example/api/v1/report", HTTPNever, true},
+		{"http://orch.example/api/v1/report", HTTPNever, false},
+		{"http://127.0.0.1/api/v1/report", HTTPNever, false},
+		{"http://localhost:8080/api/v1/report", HTTPPrivate, true},
+		{"http://127.0.0.1/api/v1/report", HTTPPrivate, true},
+		{"http://[::1]/api/v1/report", HTTPPrivate, true},
+		{"http://10.100.0.2/api/v1/report", HTTPPrivate, true},
+		{"http://172.16.5.5/api/v1/report", HTTPPrivate, true},
+		{"http://192.168.178.1/api/v1/report", HTTPPrivate, true},
+		{"http://100.101.102.103/api/v1/report", HTTPPrivate, true},
+		{"http://[fd00::1]/api/v1/report", HTTPPrivate, true},
+		{"http://203.0.113.5/api/v1/report", HTTPPrivate, false},
+		{"http://172.32.0.1/api/v1/report", HTTPPrivate, false},
+		{"http://orch.internal/api/v1/report", HTTPPrivate, false},
+		{"http://orch.example/api/v1/report", HTTPAny, true},
+		{"ftp://orch.example/api/v1/report", HTTPAny, false},
+	}
+	for _, tc := range cases {
+		u, err := url.Parse(tc.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = CheckEndpointScheme(u, tc.policy)
+		if (err == nil) != tc.ok {
+			t.Errorf("CheckEndpointScheme(%s, %s) = %v, want ok=%v", tc.url, tc.policy, err, tc.ok)
+		}
+	}
+}
+
+func TestParseHTTPPolicy(t *testing.T) {
+	for in, want := range map[string]HTTPPolicy{"": HTTPNever, "never": HTTPNever, "OFF": HTTPNever, "private": HTTPPrivate, " any ": HTTPAny, "1": HTTPAny, "true": HTTPAny} {
+		got, err := ParseHTTPPolicy(in)
+		if err != nil || got != want {
+			t.Errorf("ParseHTTPPolicy(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := ParseHTTPPolicy("sometimes"); err == nil {
+		t.Error("ParseHTTPPolicy accepted an unknown value")
+	}
+}
+
+func TestRunUnknownIntegrationUsesInvalidBackoff(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.Write([]byte(`{"error":{"code":"unknown_integration","message":"not installed"}}`))
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      "diyo_secret_value",
+		Interval: time.Second,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+		logf:     func(string, ...any) {},
+	}
+	waited := time.Duration(0)
+	cfg.sleep = func(_ context.Context, d time.Duration) bool {
+		waited = d
+		return false
+	}
+	Run(context.Background(), cfg, func() Report {
+		return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+	})
+	if waited != invalidBackoff {
+		t.Errorf("wait = %s, want %s", waited, invalidBackoff)
+	}
+}
+
+func TestRunIntegrationNotLoadedUsesRetryAfter(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"error":{"code":"integration_not_loaded","message":"not loaded"}}`))
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      "diyo_secret_value",
+		Interval: time.Second,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+		logf:     func(string, ...any) {},
+	}
+	waited := time.Duration(0)
+	cfg.sleep = func(_ context.Context, d time.Duration) bool {
+		waited = d
+		return false
+	}
+	Run(context.Background(), cfg, func() Report {
+		return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+	})
+	if waited != 2*time.Second {
+		t.Errorf("wait = %s, want Retry-After 2s", waited)
+	}
+}
+
+func TestRunWakePostsImmediately(t *testing.T) {
+	const key = "diyo_secret_value"
+	posts := make(chan struct{}, 4)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case posts <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	wake := make(chan struct{}, 1)
+	cfg := Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      key,
+		// Only a wake can produce the second post inside the test deadline.
+		Interval: time.Hour,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+		logf:     func(string, ...any) {},
+		Wake:     wake,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, cfg, func() Report {
+			return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+		})
+	}()
+
+	select {
+	case <-posts:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first post never arrived")
+	}
+	wake <- struct{}{}
+	select {
+	case <-posts:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the wake did not produce an immediate post")
+	}
+	cancel()
+	<-done
+}
+
+func TestRunWithoutWakeUsesTheSleepSeam(t *testing.T) {
+	const key = "diyo_secret_value"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	waited := make(chan time.Duration, 1)
+	cfg := Config{
+		Endpoint: srv.URL + "/api/v1/report",
+		Key:      key,
+		Interval: time.Hour,
+		CAFile:   writeTestCA(t, srv),
+		Timeout:  2 * time.Second,
+		logf:     func(string, ...any) {},
+		sleep: func(_ context.Context, d time.Duration) bool {
+			select {
+			case waited <- d:
+			default:
+			}
+			return false
+		},
+	}
+	Run(context.Background(), cfg, func() Report {
+		return Report{Schema: Schema, Kind: Kind, Instance: Instance{ID: "test", Health: "ok"}}
+	})
+	select {
+	case d := <-waited:
+		if d != time.Hour {
+			t.Fatalf("wait = %s, want the full interval", d)
+		}
+	default:
+		t.Fatal("the sleep seam was not used")
+	}
 }

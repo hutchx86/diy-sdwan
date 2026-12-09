@@ -42,15 +42,11 @@ type wgStatsConfig struct {
 	Interface string
 }
 
-// cmdServe is the actual long-running daemon: it re-syncs every spoke's
-// routes on a timer, and (if web.Addr is set) serves the management/
-// statistics web UI, until asked to stop. This is the entry point systemd
-// and the Docker image both run, see packaging/.
 // startHubForwarding reconciles the hub's iptables enforcement on startup and
 // every 2 seconds, so exposure and disabled-peer changes apply promptly. It
-// only touches the chains when the computed rule set actually changes:
-// replacing rules is the only moment the kernel sees a transition, and the
-// Reconciler keeps the previous set live until the new one is complete.
+// rewrites the chains only when the computed rule set changes or another
+// tool removed or displaced them. The Reconciler keeps the previous set live
+// until the new one is complete, so a rewrite never opens a gap.
 func startHubForwarding(ctx context.Context, invPath, iface string) {
 	fw := hubfw.Reconciler{Iface: iface}
 	var last []hubfw.Rule
@@ -68,8 +64,13 @@ func startHubForwarding(ctx context.Context, invPath, iface string) {
 		}
 		// Always reconcile once: an empty rule set is a real state that must
 		// clear a chain left over from a previous run, not "nothing changed".
+		// An unchanged rule set is re-applied only when another tool removed
+		// or displaced the chains.
 		if appliedOnce && slices.Equal(rules, last) {
-			return
+			if fw.Intact(ctx, rules) {
+				return
+			}
+			log.Printf("sdwand: hub forwarding: chains were changed outside sdwand, re-applying")
 		}
 		if err := fw.Apply(ctx, rules); err != nil {
 			log.Printf("sdwand: hub forwarding: %v", err)
@@ -94,6 +95,10 @@ func startHubForwarding(ctx context.Context, invPath, iface string) {
 	}()
 }
 
+// cmdServe is the actual long-running daemon: it re-syncs every spoke's
+// routes on a timer, and (if web.Addr is set) serves the management/
+// statistics web UI, until asked to stop. This is the entry point systemd
+// and the Docker image both run, see packaging/.
 func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch endpointWatchConfig, wgStats wgStatsConfig, hubWG hubWGConfig) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -118,6 +123,8 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	hubWGCache := hubwg.NewHashCache()
 
 	uiServer := web.newUIServer(invPath, tracker, driftTracker, wgStats, hubWG, hubWGCache, repMgr)
+	controlMgr := control.NewManager(filepath.Join(filepath.Dir(invPath), "control.json"), uiServer, log.Printf)
+	uiServer.Control = controlMgr
 
 	var httpServer *http.Server
 	if web.Addr != "" {
@@ -235,19 +242,9 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	}
 	repMgr.Start(ctx, snapshot)
 
-	controlKeyPath := filepath.Join(filepath.Dir(invPath), "control.json")
-	controlCfg, controlSet, err := control.ConfigFromEnvOrFile(repMgr.Status().Endpoint, repMgr.Status().CAFile, controlKeyPath)
-	if err != nil {
-		return err
-	}
-	if controlSet {
-		ctrl, err := control.New(controlCfg, uiServer, log.Printf)
-		if err != nil {
-			return err
-		}
-		log.Printf("sdwand: control loop polling %s every %s", controlCfg.Endpoint, controlCfg.Interval)
-		go ctrl.Run(ctx)
-	}
+	// A control configuration error turns the control loop off and is shown
+	// on the settings page; it must not stop route sync or the web UI.
+	_ = controlMgr.Start(ctx, repMgr.Status())
 
 	ticker := time.NewTicker(syncInterval)
 	defer ticker.Stop()

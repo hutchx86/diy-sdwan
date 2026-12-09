@@ -14,14 +14,8 @@
 {{else}}
 <section class="grid">
   <div class="card">
-    <div class="k">Sites</div>
-    <div class="v">{{$v.SiteCount}}</div>
-    <div class="s">{{$v.SpokeCount}} spoke{{if ne $v.SpokeCount 1}}s{{end}} plus hub</div>
-  </div>
-  <div class="card">
     <div class="k">Synced</div>
-    <div class="v">{{$v.HealthyCount}}</div>
-    <div class="s">of {{$v.SpokeCount}} spoke{{if ne $v.SpokeCount 1}}s{{end}}</div>
+    <div class="v">{{$v.HealthyCount}} out of {{$v.SpokeCount}}</div>
   </div>
   <div class="card">
     <div class="k">Attention</div>
