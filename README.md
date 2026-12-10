@@ -44,7 +44,7 @@ firewall policies. The full walkthrough is in
 | **Hardware** | A Linux host as the hub; UniFi consoles (UCG/UDM/UXG generation) as spokes; optional FRITZ!Box client |
 | **Protocol / interface** | UniFi Network Integration API v1 + legacy REST (`/proxy/network/api/s/{site}/rest/...`); WireGuard for the data plane |
 | **Language** | Go |
-| **Status** | Proof of concept, live-verified against a UCG; hub-and-spoke only |
+| **Status** | Proof of concept, live-verified against UCG, UDM and UDM Pro; hub-and-spoke only |
 | **License** | AGPL-3.0-or-later |
 
 ## How it works
@@ -65,7 +65,9 @@ route, policy and forwarding model.
 | Model | SoC / variant | Status | Notes |
 | --- | --- | --- | --- |
 | UniFi Cloud Gateway (UCG) | ARM64 | Verified | Live route and firewall sync against real units |
-| UDM / UXG generation | ARM64 | Expected | Same APIs, not individually verified |
+| UniFi Dream Machine (UDM) | ARM64 | Verified | Live route and firewall sync |
+| UniFi Dream Machine Pro (UDM Pro) | ARM64 | Verified | Live route and firewall sync |
+| UXG generation | ARM64 | Expected | Same APIs, not individually verified |
 | FRITZ!Box | ARM or x86 | Verified client path | No console API; one-time AVM config import, no route or firewall sync |
 
 The hub can be any Linux box that can run `wg-quick` as root and reach each

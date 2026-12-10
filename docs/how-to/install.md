@@ -1,8 +1,8 @@
 # Install and operate
 
-Tested against a UCG. UDM and UXG generation consoles are expected to work
-because they expose the same Integration and legacy REST APIs, but have not
-been individually verified.
+Tested against UCG, UDM and UDM Pro. UXG generation consoles are expected to
+work because they expose the same Integration and legacy REST APIs, but have
+not been individually verified.
 
 ## systemd
 
