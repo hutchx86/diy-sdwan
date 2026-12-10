@@ -15,7 +15,7 @@ import (
 // was the first, wrong attempt at this fix) and real internal ID
 // "real-site-uuid".
 func sitesHandler(w http.ResponseWriter, r *http.Request) {
-	json.NewEncoder(w).Encode(sitesResponse{Data: []SiteRef{{ID: "real-site-uuid", InternalReference: "default", Name: "Default"}}})
+	json.NewEncoder(w).Encode(onePage(SiteRef{ID: "real-site-uuid", InternalReference: "default", Name: "Default"}))
 }
 
 func TestListNetworks_ResolvesSiteNameToRealID(t *testing.T) {
@@ -26,7 +26,7 @@ func TestListNetworks_ResolvesSiteNameToRealID(t *testing.T) {
 			sitesHandler(w, r)
 		case strings.HasPrefix(r.URL.Path, "/proxy/network/integration/v1/sites/"):
 			gotPath = r.URL.Path
-			json.NewEncoder(w).Encode(networkOverviewPage{Data: []NetworkOverview{{ID: "net-1"}}})
+			json.NewEncoder(w).Encode(onePage(NetworkOverview{ID: "net-1"}))
 		default:
 			http.NotFound(w, r)
 		}
@@ -76,9 +76,9 @@ func TestResolveSiteID_CachesAcrossCalls(t *testing.T) {
 			sitesCalls++
 			sitesHandler(w, r)
 		case strings.Contains(r.URL.Path, "/networks"):
-			json.NewEncoder(w).Encode(networkOverviewPage{})
+			json.NewEncoder(w).Encode(onePage[NetworkOverview]())
 		case strings.Contains(r.URL.Path, "/firewall/zones"):
-			json.NewEncoder(w).Encode(firewallZonePage{})
+			json.NewEncoder(w).Encode(onePage[FirewallZone]())
 		default:
 			http.NotFound(w, r)
 		}
@@ -116,7 +116,7 @@ func TestFirewallPolicyCRUD_UsesResolvedSiteID(t *testing.T) {
 			for _, v := range store {
 				data = append(data, v)
 			}
-			json.NewEncoder(w).Encode(firewallPolicyPage{Data: data})
+			json.NewEncoder(w).Encode(onePage(data...))
 		case r.Method == http.MethodDelete:
 			id := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, prefix), "/")
 			delete(store, id)
@@ -151,4 +151,10 @@ func TestFirewallPolicyCRUD_UsesResolvedSiteID(t *testing.T) {
 	if len(list) != 0 {
 		t.Fatalf("expected no policies after delete, got %+v", list)
 	}
+}
+
+// onePage is a complete single-page list response.
+func onePage[T any](items ...T) page[T] {
+	n := len(items)
+	return page[T]{TotalCount: &n, Data: items}
 }

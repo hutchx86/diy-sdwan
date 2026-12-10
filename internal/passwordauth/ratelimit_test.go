@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,32 +18,30 @@ func TestFailureLimiter_BlocksAfterMaxFailuresUntilWindowEnds(t *testing.T) {
 	l.now = func() time.Time { return now }
 
 	for i := 0; i < maxFailures; i++ {
-		if !l.allowed("192.0.2.1") {
+		if !l.attempt("192.0.2.1") {
 			t.Fatalf("attempt %d blocked before the limit", i+1)
 		}
-		l.fail("192.0.2.1")
 	}
-	if l.allowed("192.0.2.1") {
+	if l.attempt("192.0.2.1") {
 		t.Fatal("client allowed after reaching maxFailures")
 	}
-	if !l.allowed("192.0.2.2") {
+	if !l.attempt("192.0.2.2") {
 		t.Fatal("an unrelated client was blocked")
 	}
 
 	now = now.Add(failureWindow)
-	if !l.allowed("192.0.2.1") {
+	if !l.attempt("192.0.2.1") {
 		t.Fatal("client still blocked after the window ended")
 	}
 }
 
 func TestFailureLimiter_SuccessClearsFailures(t *testing.T) {
 	l := newFailureLimiter()
-	for i := 0; i < maxFailures-1; i++ {
-		l.fail("192.0.2.1")
+	for i := 0; i < maxFailures; i++ {
+		l.attempt("192.0.2.1")
 	}
 	l.succeed("192.0.2.1")
-	l.fail("192.0.2.1")
-	if !l.allowed("192.0.2.1") {
+	if !l.attempt("192.0.2.1") {
 		t.Fatal("failures before a successful login still counted")
 	}
 }
@@ -52,16 +51,16 @@ func TestFailureLimiter_BoundsTrackedClients(t *testing.T) {
 	l := newFailureLimiter()
 	l.now = func() time.Time { return now }
 	for i := 0; i < maxTrackedClients+10; i++ {
-		l.fail(fmt.Sprintf("client-%d", i))
+		l.attempt(fmt.Sprintf("client-%d", i))
 	}
 	if len(l.clients) > maxTrackedClients {
 		t.Fatalf("tracking %d clients, want at most %d", len(l.clients), maxTrackedClients)
 	}
-	if l.allowed("one-more") {
+	if l.attempt("one-more") {
 		t.Error("a new client was allowed while the table is full of live entries")
 	}
 	now = now.Add(failureWindow)
-	if !l.allowed("one-more") {
+	if !l.attempt("one-more") {
 		t.Error("a new client was refused after every entry expired")
 	}
 }
@@ -104,5 +103,42 @@ func TestLoginFormHandler_ShowsRateLimitMessage(t *testing.T) {
 	a.LoginFormHandler(rec, httptest.NewRequest(http.MethodGet, "/auth/login?err=limit", nil))
 	if !strings.Contains(rec.Body.String(), "Too many failed attempts") {
 		t.Error("expected the rate-limit banner with ?err=limit")
+	}
+}
+
+// bcrypt is slow, so a limit that is only recorded after it lets every
+// request in a parallel burst through.
+func TestLoginHandler_RateLimitsParallelAttempts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "passwd.json")
+	if err := SetPassword(path, "admin", "hunter2"); err != nil {
+		t.Fatalf("SetPassword: %v", err)
+	}
+	a := newTestAuthenticator(t, path)
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	checked := 0
+	start := make(chan struct{})
+	for range 5 * maxFailures {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			form := url.Values{"username": {"admin"}, "password": {"wrong"}}
+			req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			<-start
+			a.LoginHandler(rec, req)
+			if rec.Header().Get("Location") == "/auth/login?err=1" {
+				mu.Lock()
+				checked++
+				mu.Unlock()
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if checked != maxFailures {
+		t.Fatalf("%d passwords were checked, want %d", checked, maxFailures)
 	}
 }

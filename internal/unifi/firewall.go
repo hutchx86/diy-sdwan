@@ -20,10 +20,6 @@ type NetworkOverview struct {
 	ZoneID  string `json:"zoneId,omitempty"`
 }
 
-type networkOverviewPage struct {
-	Data []NetworkOverview `json:"data"`
-}
-
 // ListNetworks reads a site's networks (VLANs), used to map them to their
 // firewall zone.
 func (c *Client) ListNetworks(ctx context.Context, siteID string) ([]NetworkOverview, error) {
@@ -31,10 +27,8 @@ func (c *Client) ListNetworks(ctx context.Context, siteID string) ([]NetworkOver
 	if err != nil {
 		return nil, err
 	}
-	var resp networkOverviewPage
 	path := fmt.Sprintf("%s/sites/%s/networks", integrationBase, id)
-	err = c.do(ctx, "GET", path, nil, &resp)
-	return resp.Data, err
+	return listAll[NetworkOverview](ctx, c, path)
 }
 
 // FirewallZone is one entry from GET /v1/sites/{siteId}/firewall/zones.
@@ -47,19 +41,13 @@ type FirewallZone struct {
 	NetworkIDs []string `json:"networkIds"`
 }
 
-type firewallZonePage struct {
-	Data []FirewallZone `json:"data"`
-}
-
 func (c *Client) ListFirewallZones(ctx context.Context, siteID string) ([]FirewallZone, error) {
 	id, err := c.resolveSiteID(ctx, siteID)
 	if err != nil {
 		return nil, err
 	}
-	var resp firewallZonePage
 	path := fmt.Sprintf("%s/sites/%s/firewall/zones", integrationBase, id)
-	err = c.do(ctx, "GET", path, nil, &resp)
-	return resp.Data, err
+	return listAll[FirewallZone](ctx, c, path)
 }
 
 // FirewallPolicyAction is the "action" sub-object of a firewall policy.
@@ -201,20 +189,14 @@ func toFirewallPolicyRequest(p FirewallPolicy) firewallPolicyRequest {
 	}
 }
 
-type firewallPolicyPage struct {
-	Data []FirewallPolicy `json:"data"`
-}
-
 // ListFirewallPolicies reads all firewall policies for a site.
 func (c *Client) ListFirewallPolicies(ctx context.Context, siteID string) ([]FirewallPolicy, error) {
 	id, err := c.resolveSiteID(ctx, siteID)
 	if err != nil {
 		return nil, err
 	}
-	var resp firewallPolicyPage
 	path := fmt.Sprintf("%s/sites/%s/firewall/policies", integrationBase, id)
-	err = c.do(ctx, "GET", path, nil, &resp)
-	return resp.Data, err
+	return listAll[FirewallPolicy](ctx, c, path)
 }
 
 // CreateFirewallPolicy creates a new firewall policy. Returns the created

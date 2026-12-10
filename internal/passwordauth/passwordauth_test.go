@@ -1,6 +1,7 @@
 package passwordauth
 
 import (
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,7 +16,15 @@ import (
 	"github.com/hutchx86/diy-sdwan/internal/websession"
 )
 
-var testKey = []byte("01234567890123456789012345678901") // 33 bytes, well over the 32 minimum
+var testKey = randomTestKey()
+
+func randomTestKey() []byte {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(err)
+	}
+	return key
+}
 
 func TestSetPassword_ThenLoadCredentials(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "passwd.json")

@@ -126,7 +126,7 @@ func (s *Server) controlCreateSite(ctx context.Context, params map[string]any) (
 			if target.Role != site.RoleHub {
 				return fmt.Errorf("control: an advertised endpoint belongs on the hub, not a spoke")
 			}
-			if err := validateAdvertisedEndpoint(v); err != nil {
+			if err := site.ValidateAdvertisedEndpoint(v); err != nil {
 				return err
 			}
 			target.WireGuard.AdvertisedEndpoint = v
@@ -195,8 +195,17 @@ func (s *Server) controlUpdateSite(ctx context.Context, params map[string]any) (
 		}
 		if v, ok, err := optionalStringParam(params, "console_addr"); err != nil {
 			return err
-		} else if ok && v != "" {
+		} else if ok && v != "" && v != target.ConsoleAddr {
+			// The stored key must not follow the console to a new host,
+			// which would receive it on the next sync. The old pin belongs
+			// to the old host.
+			if key, _, err := optionalStringParam(params, "api_key"); err != nil {
+				return err
+			} else if key == "" {
+				return fmt.Errorf("control: changing console_addr requires api_key in the same update")
+			}
 			target.ConsoleAddr = v
+			target.ConsoleCertFingerprint = ""
 		}
 		if v, ok, err := optionalStringParam(params, "api_key"); err != nil {
 			return err
@@ -398,7 +407,7 @@ func (s *Server) controlSetEndpoint(params map[string]any) (any, error) {
 		if target.Role != site.RoleHub {
 			return fmt.Errorf("control: an advertised endpoint belongs on the hub, not a spoke")
 		}
-		if err := validateAdvertisedEndpoint(endpoint); err != nil {
+		if err := site.ValidateAdvertisedEndpoint(endpoint); err != nil {
 			return err
 		}
 		target.WireGuard.AdvertisedEndpoint = endpoint

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/hutchx86/diy-sdwan/internal/wgkeys"
 )
@@ -23,6 +24,10 @@ import (
 const DefaultOverlayCIDR = "10.100.0.0/24"
 
 var siteIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// endpointHostPattern is a dot-separated DNS name. Underscores are allowed
+// because some dynamic DNS names use them.
+var endpointHostPattern = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*$`)
 
 // ValidID reports whether id is a safe site identifier. The same value is
 // used in URLs, route names, filenames and the console-visible route
@@ -546,16 +551,23 @@ func (inv *Inventory) AddFritzbox(id, name, lanAddress string, lanSubnets []stri
 	return s, nil
 }
 
-// validateAdvertisedEndpoint accepts an empty endpoint (clears it) or a
-// host:port with a 1..65535 port.
-func validateAdvertisedEndpoint(raw string) error {
-	raw = strings.TrimSpace(raw)
+// ValidateAdvertisedEndpoint accepts an empty endpoint (clears it) or a
+// host:port whose host is an IP address or a DNS name and whose port is in
+// 1..65535. The value is written into imported WireGuard configs, so nothing
+// looser is allowed on any path.
+func ValidateAdvertisedEndpoint(raw string) error {
 	if raw == "" {
 		return nil
 	}
 	host, portText, err := net.SplitHostPort(raw)
-	if err != nil || strings.TrimSpace(host) == "" {
-		return fmt.Errorf("advertised endpoint %q must be host:port", raw)
+	if err != nil {
+		return fmt.Errorf("advertised endpoint must be host:port: %v", err)
+	}
+	if net.ParseIP(host) == nil {
+		name := strings.TrimSuffix(host, ".")
+		if len(name) > 253 || !endpointHostPattern.MatchString(name) {
+			return fmt.Errorf("advertised endpoint host %q is not valid", host)
+		}
 	}
 	for _, r := range portText {
 		if r < '0' || r > '9' {
@@ -567,6 +579,30 @@ func validateAdvertisedEndpoint(raw string) error {
 		return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
 	}
 	return nil
+}
+
+// CheckConfigValues rejects control characters in the values wgconf writes
+// into a config as they are. A newline in one of them starts a new config
+// line, and wg-quick runs a PostUp line as root.
+func (s Site) CheckConfigValues() error {
+	values := []string{s.WireGuard.PrivateKey, s.WireGuard.PublicKey, s.WireGuard.OverlayIP, s.WireGuard.AdvertisedEndpoint}
+	values = append(values, s.LANSubnets...)
+	if s.Fritzbox != nil {
+		values = append(values, s.Fritzbox.LANAddress)
+		values = append(values, s.Fritzbox.DNS...)
+	}
+	for _, v := range values {
+		if HasControlChar(v) {
+			return fmt.Errorf("site %q: value %q contains a control character", s.ID, v)
+		}
+	}
+	return nil
+}
+
+// HasControlChar reports whether v contains a control character, including
+// newline and carriage return.
+func HasControlChar(v string) bool {
+	return strings.IndexFunc(v, unicode.IsControl) >= 0
 }
 
 // normalizeLANAddress validates a FRITZ!Box LAN address and returns it as// a bare IP string, deriving the first usable host of the first LAN

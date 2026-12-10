@@ -20,6 +20,9 @@ import (
 // with it, and changing it would orphan them and duplicate every route.
 const managedNamePrefix = "orchestrator: "
 
+// lockName keys the per-console lock around every change to managed routes.
+const lockName = "routes"
+
 // Client is the subset of *unifi.Client routesync needs, so tests can
 // substitute a fake console instead of a real one.
 type Client interface {
@@ -271,6 +274,7 @@ func conflicts(inv *site.Inventory, target site.Site, existing []unifi.Routing) 
 // may already be unreachable or decommissioned by the time a site is
 // removed.
 func Cleanup(ctx context.Context, cf ClientFactory, target site.Site) error {
+	defer target.LockSync(lockName)()
 	c := cf(target)
 	existing, err := c.ListRouting(ctx, target.UniFiSiteID)
 	if err != nil {
@@ -298,6 +302,7 @@ func Cleanup(ctx context.Context, cf ClientFactory, target site.Site) error {
 // disputed address range stops flowing through this sdwand's
 // managed routes. Idempotent, a route already disabled is left alone.
 func Pause(ctx context.Context, cf ClientFactory, target site.Site) error {
+	defer target.LockSync(lockName)()
 	c := cf(target)
 	existing, err := c.ListRouting(ctx, target.UniFiSiteID)
 	if err != nil {
@@ -339,6 +344,7 @@ func Reconcile(ctx context.Context, cf ClientFactory, inv *site.Inventory, targe
 		return nil
 	}
 
+	defer target.LockSync(lockName)()
 	c := cf(target)
 	existing, err := c.ListRouting(ctx, target.UniFiSiteID)
 	if err != nil {
@@ -367,9 +373,18 @@ func Reconcile(ctx context.Context, cf ClientFactory, inv *site.Inventory, targe
 
 	managed := make(map[string]unifi.Routing, len(existing))
 	for _, r := range existing {
-		if strings.HasPrefix(r.Name, managedNamePrefix) {
-			managed[r.Name] = r
+		if !strings.HasPrefix(r.Name, managedNamePrefix) {
+			continue
 		}
+		if _, dup := managed[r.Name]; dup {
+			// Only one route per name is kept in step with the inventory, so
+			// an extra would stay enabled after its peer is disabled.
+			if err := c.DeleteRoute(ctx, target.UniFiSiteID, r.ID); err != nil {
+				return fmt.Errorf("routesync: deleting duplicate route %q on %q: %w", r.Name, target.ID, err)
+			}
+			continue
+		}
+		managed[r.Name] = r
 	}
 
 	seen := make(map[string]bool, len(desired))

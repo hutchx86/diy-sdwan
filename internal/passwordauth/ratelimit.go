@@ -48,43 +48,30 @@ func clientKey(r *http.Request) string {
 	return host
 }
 
-// allowed reports whether key may attempt a login now.
-func (l *failureLimiter) allowed(key string) bool {
+// attempt reports whether key may try a login now, and if so counts the try
+// as a failure until succeed clears it. Checking and counting happen under one
+// lock, before the password is hashed, so parallel requests cannot all pass
+// the check while none has been counted yet.
+func (l *failureLimiter) attempt(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
 	rec, ok := l.clients[key]
-	if !ok {
+	if ok && now.Sub(rec.start) < failureWindow {
+		if rec.count >= maxFailures {
+			return false
+		}
+		rec.count++
+		return true
+	}
+	if !ok && len(l.clients) >= maxTrackedClients {
+		l.pruneLocked(now)
 		if len(l.clients) >= maxTrackedClients {
-			l.pruneLocked(now)
-			return len(l.clients) < maxTrackedClients
+			return false
 		}
-		return true
 	}
-	if now.Sub(rec.start) >= failureWindow {
-		delete(l.clients, key)
-		return true
-	}
-	return rec.count < maxFailures
-}
-
-// fail records a failed login for key.
-func (l *failureLimiter) fail(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	rec, ok := l.clients[key]
-	if !ok || now.Sub(rec.start) >= failureWindow {
-		if !ok && len(l.clients) >= maxTrackedClients {
-			l.pruneLocked(now)
-			if len(l.clients) >= maxTrackedClients {
-				return
-			}
-		}
-		l.clients[key] = &failureRecord{count: 1, start: now}
-		return
-	}
-	rec.count++
+	l.clients[key] = &failureRecord{count: 1, start: now}
+	return true
 }
 
 // succeed clears key's failures after a correct login.

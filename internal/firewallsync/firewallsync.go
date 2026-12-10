@@ -31,6 +31,9 @@ import (
 // Matches routesync's convention.
 const managedNamePrefix = "orchestrator: "
 
+// lockName keys the per-console lock around every change to managed policies.
+const lockName = "firewall"
+
 // tunnelZoneNameHint is how the firewall zone carrying the WireGuard
 // client tunnel's traffic is found: matched case-insensitively against the
 // zone name, since no stable ID or "system-defined" flag is exposed.
@@ -186,6 +189,7 @@ func trafficFilterCIDRs(f *unifi.FirewallPolicyTrafficFilter) map[string]bool {
 // caller deleting a site shouldn't block on this succeeding if the
 // console is already unreachable.
 func Cleanup(ctx context.Context, cf ClientFactory, target site.Site) error {
+	defer target.LockSync(lockName)()
 	c := cf(target)
 	existing, err := c.ListFirewallPolicies(ctx, target.UniFiSiteID)
 	if err != nil {
@@ -208,6 +212,12 @@ func Cleanup(ctx context.Context, cf ClientFactory, target site.Site) error {
 // tunnel", there's no confirmed API to touch the tunnel resource
 // itself. Idempotent.
 func Pause(ctx context.Context, cf ClientFactory, target site.Site) error {
+	defer target.LockSync(lockName)()
+	return pause(ctx, cf, target)
+}
+
+// pause is Pause for a caller that already holds the lock.
+func pause(ctx context.Context, cf ClientFactory, target site.Site) error {
 	c := cf(target)
 	existing, err := c.ListFirewallPolicies(ctx, target.UniFiSiteID)
 	if err != nil {
@@ -243,8 +253,10 @@ func Reconcile(ctx context.Context, cf ClientFactory, inv *site.Inventory, targe
 		return nil
 	}
 
+	defer target.LockSync(lockName)()
+
 	if cs := inv.SubnetConflicts(target.ID, target.LANSubnets); len(cs) > 0 {
-		if err := Pause(ctx, cf, target); err != nil {
+		if err := pause(ctx, cf, target); err != nil {
 			return err
 		}
 		return &site.ConflictError{Conflicts: cs}
@@ -271,9 +283,18 @@ func Reconcile(ctx context.Context, cf ClientFactory, inv *site.Inventory, targe
 	}
 	managed := make(map[string]unifi.FirewallPolicy, len(existing))
 	for _, p := range existing {
-		if strings.HasPrefix(p.Name, managedNamePrefix) {
-			managed[p.Name] = p
+		if !strings.HasPrefix(p.Name, managedNamePrefix) {
+			continue
 		}
+		if _, dup := managed[p.Name]; dup {
+			// Only one policy per name is kept in step with the inventory,
+			// so an extra would keep allowing whatever it was created with.
+			if err := c.DeleteFirewallPolicy(ctx, target.UniFiSiteID, p.ID); err != nil && !unifi.IsNotFound(err) {
+				return fmt.Errorf("firewallsync: deleting duplicate policy %q on %q: %w", p.Name, target.ID, err)
+			}
+			continue
+		}
+		managed[p.Name] = p
 	}
 
 	seen := make(map[string]bool, len(want))
