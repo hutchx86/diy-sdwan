@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,10 @@ var testSessionVersion string
 
 func newWebHandler(t *testing.T) (http.Handler, []byte) {
 	t.Helper()
-	key := []byte("01234567890123456789012345678901")
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatalf("random session key: %v", err)
+	}
 	passwordFile := filepath.Join(t.TempDir(), "passwd.json")
 	if err := passwordauth.SetPassword(passwordFile, "admin", "hunter2"); err != nil {
 		t.Fatalf("SetPassword: %v", err)

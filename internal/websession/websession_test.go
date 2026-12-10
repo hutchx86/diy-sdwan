@@ -1,6 +1,7 @@
 package websession
 
 import (
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,7 +10,15 @@ import (
 	"time"
 )
 
-var testKey = []byte("01234567890123456789012345678901") // 33 bytes, well over any minimum callers enforce
+var testKey = randomTestKey()
+
+func randomTestKey() []byte {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(err)
+	}
+	return key
+}
 
 func newSession() Session {
 	return Session{Subject: "user-1", Email: "user@example.com", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour)}
@@ -186,7 +195,7 @@ func TestDeny_PageRequestRedirectsToLogin(t *testing.T) {
 }
 
 func TestRevoke_RejectsRevokedSessionOnly(t *testing.T) {
-	key := []byte("0123456789abcdef0123456789abcdef")
+	key := randomTestKey()
 	mk := func(csrf string) (Session, string) {
 		s := Session{Subject: "admin", CSRF: csrf, Expiry: time.Now().Add(time.Hour)}
 		v, err := Sign(key, s)
