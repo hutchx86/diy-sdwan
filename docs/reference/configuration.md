@@ -23,7 +23,8 @@ runs without a subcommand.
 
 `backup` and `restore` are CLI-only. The web UI exposes export and import.
 `restore` always writes a pre-restore safety copy; replacing a non-empty
-inventory needs `-force`. A redacted export can only be merged.
+inventory needs `-force`. A redacted export can only be merged,
+and the merge is refused if it would change a console's address.
 
 ## Defaults
 
@@ -46,14 +47,19 @@ and `-enforce-hub-forwarding`.
 
 ## Environment
 
-OIDC is the default auth mode and requires the four `OIDC_*` values. Password
-mode needs `set-password` first. Reporter and control environment variables are
-listed in [Orchestrator reporting and control](../how-to/orchestrator.md).
+OIDC is the default auth mode and requires `-oidc-issuer`, `-oidc-client-id`,
+`-oidc-redirect-url` and a client secret. The client secret can come from
+`OIDC_CLIENT_SECRET` and the session key from `SESSION_KEY`; the other settings
+are flags only. Password mode needs `set-password` first. Reporter and control
+environment variables are listed in
+[Orchestrator reporting and control](../how-to/orchestrator.md).
 
 ## State files
 
-All files live next to the inventory, which defaults to the working directory,
-and must be mode 0600:
+All files must be mode 0600. They live next to the inventory, which defaults to
+the working directory, except `passwd.json`: its path is `-password-file` and
+defaults to `passwd.json` in the process working directory, not next to the
+inventory.
 
 | File | Contents |
 | --- | --- |
@@ -63,7 +69,7 @@ and must be mode 0600:
 | `passwd.json` | local password hash |
 | `sites-backup-*.json` | backup and restore safety copies |
 
-`/healthz` and `/metrics` are behind the auth middleware and redirect an
-unauthenticated browser to `/auth/login`. Endpoint drift checking compares only
+`/healthz` and `/metrics` are behind the auth middleware and answer an
+unauthenticated request with 401. Endpoint drift checking compares only
 literal IP endpoints; a hostname endpoint is skipped because its resolution can
 change.

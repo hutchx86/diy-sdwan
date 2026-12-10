@@ -162,7 +162,8 @@ guides.
 The daemon is flag-driven. The inventory defaults to `sites.json`, sync runs
 every 5 minutes, overlay addresses come from `10.100.0.0/24`, and optional
 orchestrator reporting defaults to a 30-second interval. State files are mode
-0600 and live next to the inventory.
+0600 and live next to the inventory, except `passwd.json`, whose path is set by
+`-password-file`.
 
 The full command, flag, environment and file reference is in
 [docs/reference/configuration.md](docs/reference/configuration.md).

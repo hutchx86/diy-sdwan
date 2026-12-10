@@ -79,4 +79,4 @@ skips verification and is only appropriate on a path you already trust.
   endpoint. A configuration error disables only control; sync and the UI keep
   running.
 - `/healthz` and `/metrics` require a signed-in session. An unauthenticated
-  probe gets a login redirect, not 200.
+  probe gets a 401.

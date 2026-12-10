@@ -45,7 +45,7 @@ Supported actions:
 | Action | Purpose |
 | --- | --- |
 | `site.create` | create a UniFi site |
-| `site.update` | update name, address, API key or LAN subnets |
+| `site.update` | update name, address, API key or LAN subnets. A new address needs `api_key` in the same command and clears the certificate pin |
 | `site.sync` | sync routes and firewall policies |
 | `site.config` | return the generated WireGuard config |
 | `site.delete` | delete a site and clean up its console state |
