@@ -136,6 +136,25 @@ Install, systemd, Docker, hub firewall and certificate details are in
 [docs/how-to/install.md](docs/how-to/install.md). The orchestrator reporter and
 control loop are in [docs/how-to/orchestrator.md](docs/how-to/orchestrator.md).
 
+### Install via diy orchestrator
+
+If you run [diy-orchestrator](https://github.com/hutchx86/diy-orchestrator),
+open **Deployments**, then **New deployment**, then **diy-sdwan**:
+
+- **Host install** is the automated path. Enroll the Linux machine as a host,
+  select it in the deployment form and the host agent queues `host.deploy`. It
+  installs sdwand as a full WireGuard hub with `-manage-hub-wg`, generates a web
+  password at `/etc/sdwand/web-password` and starts the service.
+- **Manual** or **Import existing** creates the project and shows the report
+  endpoint and keys once. Install sdwand with the systemd or Docker steps above,
+  then enter the endpoint and keys in Settings or the instance environment.
+
+There is no one-command quick installer for diy-sdwan. The host must have root,
+systemd, Go, `git`, `wg` and `wg-quick`. See the orchestrator's
+[first deployment](https://github.com/hutchx86/diy-orchestrator/blob/main/docs/tutorials/first-deployment.md)
+and [hosts](https://github.com/hutchx86/diy-orchestrator/blob/main/docs/how-to/hosts.md)
+guides.
+
 ## Configuration
 
 The daemon is flag-driven. The inventory defaults to `sites.json`, sync runs
