@@ -3,17 +3,19 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/hutchx86/diy-sdwan/internal/reporter"
 )
 
 type fakeExecutor struct {
-	calls  int32
-	result map[string]any
-	err    error
+	calls int32
+	err   error
 }
 
 func (f *fakeExecutor) ExecuteControl(ctx context.Context, action string, params map[string]any) (any, error) {
@@ -156,20 +158,57 @@ func TestRedeliveredCommandIsNotExecutedTwice(t *testing.T) {
 	}
 }
 
+func TestHistorySurvivesRestart(t *testing.T) {
+	path := t.TempDir() + "/control-history.json"
+	cfg := Config{Endpoint: "https://orch.example", Key: "diyo_test_key", HistoryPath: path}
+	c, err := New(cfg, &fakeExecutor{}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.saveStatus("cmd-1", "succeeded"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := New(cfg, &fakeExecutor{}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.history["cmd-1"] != "succeeded" {
+		t.Fatalf("history = %#v", again.history)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
+	if got := parseRetryAfter("7", now); got != 7*time.Second {
+		t.Fatalf("seconds = %s", got)
+	}
+	if got := parseRetryAfter("86400", now); got != 15*time.Minute {
+		t.Fatalf("capped seconds = %s", got)
+	}
+	if got := parseRetryAfter(now.Add(time.Minute).Format(http.TimeFormat), now); got != time.Minute {
+		t.Fatalf("date = %s", got)
+	}
+}
+
 func TestControlBase(t *testing.T) {
 	cases := []struct {
-		in, want string
-		wantErr  bool
+		in      string
+		policy  reporter.HTTPPolicy
+		want    string
+		wantErr bool
 	}{
-		{"https://orch.example/api/v1/report", "https://orch.example", false},
-		{"https://orch.example/prefix/api/v1/report", "https://orch.example/prefix", false},
-		{"http://orch.example/api/v1/report", "", true},
-		{"https://orch.example/api/v1/report?x=1", "https://orch.example", false},
-		{"https://orch.example/other", "", true},
-		{"", "", true},
+		{"https://orch.example/api/v1/report", reporter.HTTPNever, "https://orch.example", false},
+		{"https://orch.example/prefix/api/v1/report", reporter.HTTPNever, "https://orch.example/prefix", false},
+		{"http://orch.example/api/v1/report", reporter.HTTPNever, "", true},
+		{"http://orch.example/api/v1/report", reporter.HTTPPrivate, "", true},
+		{"http://10.100.0.2:8080/api/v1/report", reporter.HTTPPrivate, "http://10.100.0.2:8080", false},
+		{"http://orch.example/api/v1/report", reporter.HTTPAny, "http://orch.example", false},
+		{"https://orch.example/api/v1/report?x=1", reporter.HTTPNever, "https://orch.example", false},
+		{"https://orch.example/other", reporter.HTTPNever, "", true},
+		{"", reporter.HTTPNever, "", true},
 	}
 	for _, tc := range cases {
-		got, err := controlBase(tc.in)
+		got, err := controlBase(tc.in, tc.policy)
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("controlBase(%q) = %q, want an error", tc.in, got)
@@ -184,4 +223,75 @@ func TestControlBase(t *testing.T) {
 			t.Errorf("controlBase(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestPollParsesIntegrationBoundary(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"error":{"code":"integration_not_loaded","message":"not loaded"}}`))
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{
+		Endpoint: srv.URL, Key: "diyo_test", Interval: time.Millisecond,
+		Timeout: time.Second, httpClient: srv.Client(),
+	}, &fakeExecutor{}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.next(context.Background())
+	var pe *pollError
+	if !errors.As(err, &pe) {
+		t.Fatalf("err = %v, want a pollError", err)
+	}
+	if pe.code != "integration_not_loaded" || pe.retryAfter != 2*time.Second {
+		t.Fatalf("pollError = %+v", pe)
+	}
+}
+
+func TestUnknownIntegrationPollBacksOffOneMinute(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"error":{"code":"unknown_integration","message":"not installed"}}`))
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{
+		Endpoint: srv.URL, Key: "diyo_test", Interval: 5 * time.Millisecond,
+		Timeout: time.Second, httpClient: srv.Client(),
+	}, &fakeExecutor{}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waited := make(chan time.Duration, 1)
+	c.sleep = func(_ context.Context, d time.Duration) bool {
+		select {
+		case waited <- d:
+		default:
+		}
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	select {
+	case d := <-waited:
+		if d != unknownIntegrationBackoff {
+			t.Fatalf("wait = %s, want %s", d, unknownIntegrationBackoff)
+		}
+		if unknownIntegrationBackoff != 60*time.Second {
+			t.Fatalf("unknownIntegrationBackoff = %s, want 60s", unknownIntegrationBackoff)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the loop never waited")
+	}
+	cancel()
+	<-done
 }

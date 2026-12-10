@@ -1,92 +1,110 @@
 {{define "content"}}
-<h1>Settings</h1>
-<div class="panel">
-{{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
-<form method="post" action="/settings"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-  <div class="field">
-    <label for="topology">Topology</label>
-    <select id="topology" name="topology">
-      <option value="hub-and-spoke" {{if eq .Topology "hub-and-spoke"}}selected{{end}}>hub-and-spoke</option>
-      <option value="mesh" disabled {{if eq .Topology "mesh"}}selected{{end}}>mesh (not implemented)</option>
-    </select>
-    <p class="hint">
-      <strong>hub-and-spoke</strong> (recommended, and the only option that works today): every spoke
-      tunnels only into one hub - spokes need no public IP or port forwarding. This is the only topology
-      the WireGuard config generator (the "wg config" button) supports.<br><br>
-      <strong>mesh</strong>: every site tunnels directly to every other site. Modeled in the data layer
-      but <em>not implemented</em> - no per-pair WireGuard config generation exists, so a mesh inventory
-      can't actually be brought up. It's disabled here rather than selectable until that's built.
-    </p>
+<div class="page-head">
+  <div>
+    <h1>Settings</h1>
+    <div class="sub">Orchestrator reporting, control and inventory backups.</div>
   </div>
-  <button type="submit" class="primary">save</button>
-</form>
 </div>
 
 {{with .Reporter}}
-<h2>Orchestrator reporter</h2>
-<div class="panel">
+<section class="panel">
+  <div class="panel-head"><h2>Orchestrator reporter</h2><span class="right">{{if .Enabled}}enabled{{else}}disabled{{end}}</span></div>
   {{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
+  {{if .LastError}}<div class="banner fail">Last report: {{.LastError}}</div>{{end}}
   {{if .ReadOnly}}
-    <p class="hint">
-      Configured by the service environment (<code>DIY_ORCHESTRATOR_*</code>).
-      Change it there and restart; the web UI cannot override it.
-    </p>
+    <p class="hint">Configured by the service environment (<code>DIY_ORCHESTRATOR_*</code>). Change it there and restart; the web UI cannot override it.</p>
     <dl>
       <dt>Status</dt><dd>{{if .Enabled}}enabled{{else}}disabled{{end}}</dd>
       <dt>Endpoint</dt><dd>{{if .Endpoint}}<code>{{.Endpoint}}</code>{{else}}<span class="muted">none</span>{{end}}</dd>
       <dt>Interval</dt><dd>{{.IntervalSeconds}}s</dd>
       <dt>Report key</dt><dd>{{if .KeySet}}set{{else}}not set{{end}}</dd>
+      <dt>Plain HTTP</dt><dd>{{.HTTPPolicy}}</dd>
     </dl>
   {{else}}
-    <p class="hint">
-      Posts a <code>diy.info/v1</code> monitoring report to a diy-orchestrator.
-      The report key is stored in <code>reporter.json</code> next to the
-      inventory with mode 0600. It is never shown again and is not included in
-      a backup bundle. Leave the key blank to keep the stored one.
-    </p>
+    <p class="hint">Posts a <code>diy.info/v1</code> monitoring report to a diy-orchestrator. The report key is stored in <code>reporter.json</code> with mode 0600, is never shown again and is not included in a backup bundle. Leave the key blank to keep the stored one.</p>
     <form method="post" action="/settings/reporter"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-      <div class="field">
-        <label class="check"><input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}}> Enable reporting</label>
+      <div class="form-grid">
+        <div class="field wide"><label class="check"><input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}}> Enable reporting</label></div>
+        <div class="field wide">
+          <label for="reporter-endpoint">Report endpoint</label>
+          <input id="reporter-endpoint" name="endpoint" value="{{.Endpoint}}" placeholder="https://orchestrator.example/api/v1/report">
+        </div>
+        <div class="field wide">
+          <label for="reporter-http">Plain HTTP</label>
+          <select id="reporter-http" name="allowHTTP">
+            <option value="never" {{if eq .HTTPPolicy "never"}}selected{{end}}>never (HTTPS only)</option>
+            <option value="private" {{if eq .HTTPPolicy "private"}}selected{{end}}>localhost and private/loopback IPs only</option>
+            <option value="any" {{if eq .HTTPPolicy "any"}}selected{{end}}>any host (insecure)</option>
+          </select>
+          <p class="hint">The report and control keys are sent as bearer tokens, and the control loop runs what the orchestrator sends. Over plain HTTP anyone on the path can read the keys and send commands. "Private" accepts only <code>localhost</code> or a literal loopback, RFC 1918, <code>fc00::/7</code> or <code>100.64.0.0/10</code> address, such as the WireGuard overlay. The control loop uses the same setting.</p>
+        </div>
+        <div class="field">
+          <label for="reporter-interval">Interval (seconds)</label>
+          <input id="reporter-interval" type="number" min="1" name="interval" value="{{.IntervalSeconds}}">
+        </div>
+        <div class="field">
+          <label for="reporter-ca">CA bundle (optional)</label>
+          <input id="reporter-ca" name="caFile" value="{{.CAFile}}" placeholder="/etc/sdwand/orchestrator-ca.pem">
+        </div>
+        <div class="field wide">
+          <label for="reporter-key">Report key</label>
+          <input id="reporter-key" type="password" name="key" autocomplete="new-password" placeholder="{{if .KeySet}}leave blank to keep the current key{{else}}diyo_&lt;id&gt;_&lt;secret&gt;{{end}}">
+          {{if .KeySet}}<p class="hint">A key is already stored. Leave this blank to keep it, or enter a replacement.</p>{{end}}
+        </div>
       </div>
-      <div class="field">
-        <label for="reporter-endpoint">Report endpoint</label>
-        <input id="reporter-endpoint" name="endpoint" value="{{.Endpoint}}" placeholder="https://orchestrator.example/api/v1/report">
-      </div>
-      <div class="field">
-        <label for="reporter-interval">Interval (seconds)</label>
-        <input id="reporter-interval" type="number" min="1" name="interval" value="{{.IntervalSeconds}}">
-      </div>
-      <div class="field">
-        <label for="reporter-ca">CA bundle (optional)</label>
-        <input id="reporter-ca" name="caFile" value="{{.CAFile}}" placeholder="/etc/sdwand/orchestrator-ca.pem">
-      </div>
-      <div class="field">
-        <label for="reporter-key">Report key</label>
-        <input id="reporter-key" type="password" name="key" autocomplete="new-password" placeholder="{{if .KeySet}}leave blank to keep the current key{{else}}diyo_&lt;id&gt;_&lt;secret&gt;{{end}}">
-        {{if .KeySet}}<p class="hint">A key is already stored. Leave this blank to keep it, or enter a replacement.</p>{{end}}
-      </div>
-      <button type="submit" class="primary">save reporter</button>
+      <div class="actions"><button type="submit" class="primary">Save reporter</button></div>
+    </form>
+    <form method="post" action="/settings/reporter/retry"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+      <div class="actions"><button type="submit">Retry now</button></div>
+      <p class="hint">Posts one report immediately instead of waiting out the interval or a backoff.</p>
     </form>
   {{end}}
-</div>
+</section>
 {{end}}
 
-<h2>Backup &amp; restore</h2>
-<div class="panel">
-  <p class="hint">
-    A bundle is a self-describing snapshot of this inventory (topology, every site, its
-    keys and settings). <strong>Backup</strong> includes secrets and can be restored on its own;
-    <strong>redacted</strong> strips API keys and WireGuard private keys so the file is safe to
-    share, but it can only be merged into an inventory that already holds those secrets.
-  </p>
+<section class="panel">
+  <div class="panel-head"><h2>Orchestrator control</h2><span class="right">{{if .ControlKeySet}}key set{{else}}no key{{end}}</span></div>
+  <p class="hint">The control key lets this daemon poll the orchestrator for actions. It is stored in <code>control.json</code> with mode 0600, is never shown again and is not included in a backup bundle. The report endpoint supplies the control URL.</p>
+  {{if .ControlKeyError}}<div class="banner fail">{{.ControlKeyError}}</div>{{end}}
+  {{if .ControlKeyManagedByEnv}}
+    <p class="hint">Configured by <code>DIY_ORCHESTRATOR_CONTROL_KEY</code>; change it there and restart.</p>
+    <dl><dt>Control key</dt><dd>set by environment</dd></dl>
+  {{else}}
+    <form method="post" action="/settings/control"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+      <div class="field">
+        <label for="control-key">Control key</label>
+        <input id="control-key" type="password" name="controlKey" autocomplete="new-password" placeholder="{{if .ControlKeySet}}leave blank to keep the current key{{else}}diyo_&lt;id&gt;_&lt;secret&gt;{{end}}">
+        {{if .ControlKeySet}}<p class="hint">A control key is stored. Leave blank to keep it, or enter a replacement.</p>{{end}}
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary">save control key</button>
+        {{if .ControlKeySet}}<button type="submit" name="clear" value="1">clear control key</button>{{end}}
+      </div>
+    </form>
+  {{end}}
+  {{with .ControlLoop}}<dl><dt>Control loop</dt><dd>{{if .Running}}polling {{.Endpoint}}{{else}}off{{end}}</dd>{{if .Error}}<dt>Error</dt><dd>{{.Error}}</dd>{{end}}{{if .LastError}}<dt>Last error</dt><dd>{{.LastError}}</dd>{{end}}</dl>{{end}}
+  <p class="hint">Changes to this key or to the report endpoint apply to the control loop at once.</p>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Backup &amp; restore</h2><span class="right">inventory</span></div>
+  <p class="hint">A bundle is a self-describing snapshot of this inventory (topology, every site, its keys and settings). <strong>Backup</strong> includes secrets and can be restored on its own; <strong>redacted</strong> strips API keys and WireGuard private keys so the file is safe to share, but it can only be merged into an inventory that already holds those secrets.</p>
   <div class="actions">
-    <a class="btn" href="/export">download backup</a>
-    <a class="btn" href="/export?redact=1">download redacted</a>
-    <a class="btn" href="/import">import bundle…</a>
+    <a class="btn" href="/export">Download backup</a>
+    <a class="btn" href="/export?redact=1">Download redacted</a>
+    <a class="btn" href="/import">Import bundle</a>
   </div>
-  <p class="hint" style="margin-top:0.9rem">
-    Same format as <code>sdwand backup</code>, <code>export</code>, <code>import</code>,
-    and <code>restore</code> on the command line - a file from either works with the other.
-  </p>
-</div>
+  <p class="hint" style="margin-top:12px">Same format as <code>sdwand backup</code>, <code>export</code>, <code>import</code>, and <code>restore</code> on the command line; a file from either works with the other.</p>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Appearance</h2><span class="right">accent</span></div>
+  <p class="hint">The layout matches the diy-port and diy-key consoles. The accent is per browser.</p>
+  <form method="post" action="/theme" class="accent-picker">
+    <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    <input type="hidden" name="return" value="{{.CurrentPath}}">
+    {{$cur := .Accent}}
+    {{range .AccentOptions}}<button type="submit" name="accent" value="{{.}}" class="chip chip-{{.}}{{if eq . $cur}} selected{{end}}" title="Use the {{.}} accent" aria-label="{{.}} accent"></button>{{end}}
+  </form>
+</section>
 {{end}}

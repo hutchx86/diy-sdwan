@@ -62,6 +62,7 @@ func main() {
 	wgLiveStats := flag.Bool("wg-live-stats", true, "`serve` only: show live per-spoke handshake/traffic stats on the site detail page, read via the local `wg` CLI. Only meaningful when this process runs on the hub box itself")
 	wgIface := flag.String("wg-iface", "wg0", "local WireGuard interface name to read for -wg-live-stats and -manage-hub-wg")
 	manageHubWG := flag.Bool("manage-hub-wg", false, "`serve` only: actually stand up and keep applying the hub's own WireGuard server interface (wg-quick up/down + enabling IPv4 forwarding) on every sync cycle, generated from the inventory (internal/hubwg + internal/wgconf.HubConfig). Off by default, this brings a real network interface up/down and edits sysctl state, unlike the read-only flags above. Requires wireguard-tools (`wg`/`wg-quick`) installed and CAP_NET_ADMIN. Only meaningful when this process runs on the hub box itself, hub-and-spoke topology only")
+	enforceHubForwarding := flag.Bool("enforce-hub-forwarding", false, "`serve` only: enforce site exposure and per-site disabled routes at the hub with dedicated iptables chains. Required because a spoke's WireGuard AllowedIPs routes all RFC1918 into the tunnel, so disabling a static route alone does not block traffic. Off by default; requires root (or CAP_NET_ADMIN) and iptables. Does not enable IPv4 forwarding itself. Only meaningful on the hub box")
 	wgConfigDir := flag.String("wg-config-dir", "/etc/wireguard", "directory -manage-hub-wg (and the `hub-apply` command) write <iface>.conf into, must be a directory wg-quick itself searches by interface name, in practice /etc/wireguard")
 
 	bundleOut := flag.String("o", "", "`backup`/`export` only: output file. `-` (or empty for `export`) writes to stdout; `backup` with no -o writes a timestamped file next to the inventory")
@@ -177,6 +178,7 @@ func main() {
 			Interface: *wgIface,
 		}, hubWGConfig{
 			Enabled:   *manageHubWG,
+			Enforce:   *enforceHubForwarding,
 			Iface:     *wgIface,
 			ConfigDir: *wgConfigDir,
 		})
@@ -268,7 +270,7 @@ commands:
                                          fingerprint in the inventory, so later connections verify it.
                                          Trust-on-first-use, verify the printed fingerprint out-of-band.
   set-cert-url <site-id> <url|-to-clear>
-                                         set (or clear) an http(s) URL serving the console's public
+                                         set (or clear) an https URL serving the console's public
                                          certificate as PEM. Fetched on every sync and trusted for this
                                          console's HTTPS connection, the way to trust a self-signed
                                          certificate that rotates, instead of pinning an exact leaf.
@@ -303,7 +305,7 @@ commands:
   serve [-sync-interval 5m] [-web-addr ...] [-auth-mode oidc|password] [-oidc-...]
         [-password-file passwd.json] [-session-key ...] [-trusted-proxy-addr ...]
         [-check-hub-endpoint] [-wanip-echo-url ...] [-wg-live-stats] [-wg-iface wg0]
-        [-manage-hub-wg] [-wg-config-dir /etc/wireguard]
+        [-manage-hub-wg] [-enforce-hub-forwarding] [-wg-config-dir /etc/wireguard]
                                          long-running daemon: re-syncs routes for every spoke on a
                                          timer, and (if -web-addr set) serves the web UI, until
                                          stopped (SIGINT/SIGTERM), what systemd/Docker run`)
@@ -329,7 +331,8 @@ func clientFactory(s site.Site) routesync.Client {
 	return unifi.New(s.ConsoleAddr, s.APIKey, consoleTLSFor(s))
 }
 
-// firewallClientFactory is clientFactory's firewallsync equivalent, // same console, same *unifi.Client, just satisfying a different (smaller)
+// firewallClientFactory is clientFactory's firewallsync equivalent:
+// same console, same *unifi.Client, just satisfying a different (smaller)
 // interface.
 func firewallClientFactory(s site.Site) firewallsync.Client {
 	return unifi.New(s.ConsoleAddr, s.APIKey, consoleTLSFor(s))

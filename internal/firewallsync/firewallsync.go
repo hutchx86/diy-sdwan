@@ -125,12 +125,11 @@ func desired(networks []unifi.NetworkOverview, zones []unifi.FirewallZone, tunne
 
 // firewallTunnelSources returns every address range traffic entering a
 // site's LAN over the WireGuard tunnel can legitimately originate from:
-// the overlay CIDR (the hub and every UniFi spoke's tunnel IP), plus each
-// FRITZ!Box client's declared LAN ranges. A FRITZ!Box uses its LAN
-// address as its tunnel address (AVM's quirk, see
-// wgconf.FritzboxConfig), so its return traffic arrives sourced from
-// inside its LAN, not the overlay, and would be dropped by the
-// tunnel->lan policy's filter unless those ranges are listed too.
+// the overlay CIDR (the hub and every UniFi spoke's tunnel IP), plus every
+// site's declared LAN ranges. A console may source LAN-device traffic from
+// the originating LAN instead of NATing it to the overlay; a FRITZ!Box
+// always does. Listing the LANs is harmless when the console NATs and is
+// required when it does not.
 func firewallTunnelSources(inv *site.Inventory) []string {
 	overlayCIDR := inv.OverlayCIDR
 	if overlayCIDR == "" {
@@ -139,9 +138,6 @@ func firewallTunnelSources(inv *site.Inventory) []string {
 	out := []string{overlayCIDR}
 	seen := map[string]bool{overlayCIDR: true}
 	for _, s := range inv.Sites {
-		if !s.IsFritzbox() {
-			continue
-		}
 		for _, cidr := range s.LANSubnets {
 			if seen[cidr] {
 				continue
@@ -241,7 +237,8 @@ func Reconcile(ctx context.Context, cf ClientFactory, inv *site.Inventory, targe
 		return nil
 	}
 	// A FRITZ!Box has no console API to push policies to; its firewall is
-	// whatever the AVM UI has. Handled as a remote tunnel source instead, // see firewallTunnelSources.
+	// whatever the AVM UI has. Handled as a remote tunnel source instead:
+	// see firewallTunnelSources.
 	if target.IsFritzbox() {
 		return nil
 	}

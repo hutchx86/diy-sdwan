@@ -5,7 +5,7 @@ import "net/http"
 // accentCookie stores a user's chosen UI accent colour. It is per-user (a
 // browser cookie rather than server state) and purely cosmetic, so it is
 // HttpOnly + SameSite=Lax with a one-year expiry. Missing or invalid values
-// fall back to green, matching the stock UI.
+// fall back to indigo, matching the diy-port and diy-key UIs.
 const accentCookie = "sdwand_accent"
 
 // accentThemes are the selectable accent names, in display order. Keep in
@@ -13,7 +13,7 @@ const accentCookie = "sdwand_accent"
 var accentThemes = []string{"indigo", "turquoise", "green", "yellow", "pink"}
 
 // accentName resolves the requesting user's accent from their cookie,
-// defaulting to green when unset or unknown.
+// defaulting to indigo when unset or unknown.
 func accentName(r *http.Request) string {
 	if c, err := r.Cookie(accentCookie); err == nil {
 		for _, t := range accentThemes {
@@ -22,7 +22,7 @@ func accentName(r *http.Request) string {
 			}
 		}
 	}
-	return "green"
+	return "indigo"
 }
 
 // handleSetTheme stores the chosen accent in the user's cookie and returns to

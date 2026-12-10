@@ -141,6 +141,21 @@ func TestValidateCSRF_AcceptsQueryTokenForMultipart(t *testing.T) {
 	}
 }
 
+// A query token is only for multipart uploads; anywhere else it would put
+// the token in URLs that proxies log.
+func TestValidateCSRF_RejectsQueryTokenOutsideMultipart(t *testing.T) {
+	s := newSession()
+	for _, ct := range []string{"", "application/x-www-form-urlencoded", "application/json"} {
+		r := httptest.NewRequest(http.MethodPost, "/sites/new?csrf_token="+url.QueryEscape(s.CSRF), nil)
+		if ct != "" {
+			r.Header.Set("Content-Type", ct)
+		}
+		if ValidateCSRF(r, s) {
+			t.Errorf("content type %q: query token should not validate", ct)
+		}
+	}
+}
+
 func TestValidateCSRF_RejectsMissingOrWrongToken(t *testing.T) {
 	s := newSession()
 	for _, token := range []string{"", "wrong"} {
@@ -167,5 +182,38 @@ func TestDeny_PageRequestRedirectsToLogin(t *testing.T) {
 	Deny(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/auth/login" {
 		t.Fatalf("status=%d location=%q, want a redirect to /auth/login", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestRevoke_RejectsRevokedSessionOnly(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	mk := func(csrf string) (Session, string) {
+		s := Session{Subject: "admin", CSRF: csrf, Expiry: time.Now().Add(time.Hour)}
+		v, err := Sign(key, s)
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+		return s, v
+	}
+	gone, goneCookie := mk("revoke-test-gone")
+	_, keptCookie := mk("revoke-test-kept")
+
+	Revoke(gone)
+	if _, err := Parse(key, goneCookie); err == nil {
+		t.Error("Parse accepted a revoked session")
+	}
+	if _, err := Parse(key, keptCookie); err != nil {
+		t.Errorf("Parse rejected an unrelated session: %v", err)
+	}
+}
+
+func TestRevoke_PrunesExpiredEntries(t *testing.T) {
+	Revoke(Session{Subject: "admin", CSRF: "revoke-test-expired", Expiry: time.Now().Add(-time.Minute)})
+	Revoke(Session{Subject: "admin", CSRF: "revoke-test-live", Expiry: time.Now().Add(time.Hour)})
+	revoked.mu.Lock()
+	_, stale := revoked.m["revoke-test-expired"]
+	revoked.mu.Unlock()
+	if stale {
+		t.Error("an already-expired session was kept in the revocation list")
 	}
 }

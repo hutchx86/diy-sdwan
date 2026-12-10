@@ -1,19 +1,31 @@
 {{define "content"}}
-<div class="topo-card-header">
-  <h1 style="margin:0">Sites <span class="muted">- {{.Topology}}</span></h1>
-  <a class="fab" href="/sites/new">+ Add Site</a>
+<div class="page-head">
+  <div>
+    <h1>Sites</h1>
+    <div class="sub">{{len .Sites}} site{{if ne (len .Sites) 1}}s{{end}} · {{.Topology}}</div>
+  </div>
+  <div class="actions"><a class="btn primary" href="/sites/new">+ Add site</a></div>
 </div>
 
 {{if .Sites}}
 <div class="card-grid">
 {{range .Sites}}
-<div class="site-card">
+<article class="site-card{{if eq .Role "hub"}} hub-card{{end}}">
   <div class="site-card-header">
     <div>
       <div class="site-card-title">{{.Name}}</div>
       <div class="site-card-id">{{.ID}}</div>
     </div>
-    <span class="pill">{{if .IsFritzbox}}fritzbox{{else}}{{.Role}}{{end}}</span>
+    <div class="site-card-status">
+      <span class="pill">{{if .IsFritzbox}}fritzbox{{else}}{{.Role}}{{end}}</span>
+      {{if and (ne .Role "hub") (not .IsFritzbox)}}
+        {{if .Status.Known}}
+          {{if .Status.OK}}<span class="pill ok">ok</span>
+          {{else if .Status.Paused}}<span class="pill warn">paused: conflict</span>
+          {{else}}<span class="pill fail" title="{{.Status.Err}}">failed</span>{{end}}
+        {{else}}<span class="pill">never synced</span>{{end}}
+      {{end}}
+    </div>
   </div>
   <dl>
     {{if .IsFritzbox}}
@@ -21,46 +33,38 @@
     <dt>LAN</dt><dd>{{if .LANSubnets}}<code>{{index .LANSubnets 0}}</code>{{if gt (len .LANSubnets) 1}} <a class="link" href="/sites/{{.ID}}/wgconf">Show more</a>{{end}}{{else}}<span class="muted">none</span>{{end}}</dd>
     <dt>LAN IP</dt><dd><code>{{.Fritzbox.LANAddress}}</code></dd>
     {{else}}
+    {{if eq .Role "hub"}}
+    <dt>Endpoint</dt><dd>{{if .WireGuard.AdvertisedEndpoint}}<code>{{.WireGuard.AdvertisedEndpoint}}</code>{{else}}<span class="muted">not set</span>{{end}}</dd>
+    {{else}}
     <dt>Console</dt><dd>{{.ConsoleAddr}}</dd>
+    {{end}}
     <dt>LAN</dt><dd>{{if .LANSubnets}}<code>{{index .LANSubnets 0}}</code>{{if gt (len .LANSubnets) 1}} <a class="link" href="/sites/{{.ID}}/wgconf">Show more</a>{{end}}{{else}}<span class="muted">none</span>{{end}}</dd>
-    <dt>Overlay IP</dt><dd><code>{{.WireGuard.OverlayIP}}</code></dd>
+    <dt>Overlay</dt><dd><code>{{.WireGuard.OverlayIP}}</code></dd>
     {{end}}
     {{if ne .Role "hub"}}<dt>Throughput</dt><dd data-throughput-site="{{.ID}}">{{if .Throughput.Known}}&darr; {{.Throughput.RxHuman}} &nbsp;&uarr; {{.Throughput.TxHuman}}{{else}}<span class="muted">-</span>{{end}}</dd>{{end}}
   </dl>
   {{if and (ne .Role "hub") (not .IsFritzbox)}}
-  <div class="site-card-status">
-    {{if .Status.Known}}
-      {{if .Status.OK}}<span class="pill ok">ok</span>
-      {{else if .Status.Paused}}<span class="pill warn">paused: conflict</span>
-      {{else}}<span class="pill fail" title="{{.Status.Err}}">failed</span>{{end}}
-      <span class="muted">{{.Status.When}}</span>
-    {{else}}
-      <span class="muted">never synced</span>
-    {{end}}
-  </div>
   {{if .Status.Paused}}<div class="muted conflict-reason">{{.Status.Err}}</div>{{end}}
+  {{if .Status.Known}}<div class="site-card-status"><span class="muted">Last sync {{.Status.When}}</span></div>{{end}}
   {{end}}
   {{if .HasDisabledRoutes}}
-  <div class="site-card-status">
-    <span class="pill warn">routes disabled</span>
-  </div>
+  <div class="site-card-status"><span class="pill warn">routes disabled</span></div>
   {{if .DisabledOut}}<div class="muted conflict-reason">Routes to {{range $i, $n := .DisabledOut}}{{if $i}}, {{end}}{{$n}}{{end}} disabled by hand.</div>{{end}}
   {{if .DisabledIn}}<div class="muted conflict-reason">Routes from {{range $i, $n := .DisabledIn}}{{if $i}}, {{end}}{{$n}}{{end}} disabled by hand.</div>{{end}}
   {{end}}
   <div class="site-card-footer actions">
     {{if and (eq .Role "spoke") (not .IsFritzbox)}}
-    <form class="inline" method="post" action="/sites/{{.ID}}/sync"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">sync now</button></form>
+    <form class="inline" method="post" action="/sites/{{.ID}}/sync"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Sync now</button></form>
     {{end}}
-    <a class="btn" href="/sites/{{.ID}}/wgconf">wg config</a>
+    <a class="btn" href="/sites/{{.ID}}/wgconf">Manage</a>
     {{if eq .Role "spoke"}}
-    <a class="btn" href="/sites/{{.ID}}/edit">edit subnets</a>
-    <a class="btn danger" href="/sites/{{.ID}}/delete">delete</a>
+    <a class="btn danger" href="/sites/{{.ID}}/delete">Delete</a>
     {{end}}
   </div>
-</div>
+</article>
 {{end}}
 </div>
 {{else}}
-<div class="card empty-card muted">No sites yet - <a class="link" href="/sites/new">add one</a>.</div>
+<div class="card empty-card muted">No sites yet. <a class="link" href="/sites/new">Add the first one</a>.</div>
 {{end}}
 {{end}}

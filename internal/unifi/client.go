@@ -22,6 +22,17 @@ import (
 // where an unreachable console stalled the serve loop's shutdown.
 const defaultTimeout = 10 * time.Second
 
+// idleConnTimeout closes kept-alive console connections. Every sync builds a
+// new Client and Transport, and nothing calls CloseIdleConnections, so without
+// a limit each sync's idle connections and their goroutines would linger until
+// the console dropped them.
+const idleConnTimeout = 30 * time.Second
+
+// maxResponseBytes caps a console response body. The largest real responses
+// (route and firewall policy lists) are well under a megabyte; the cap stops
+// a misbehaving console from streaming an unbounded body into memory.
+const maxResponseBytes = 16 << 20
+
 // Client talks to one UniFi console.
 type Client struct {
 	// Addr is the console's address, host or host:port, no scheme.
@@ -58,7 +69,10 @@ func New(addr, apiKey string, opts TLSOptions) *Client {
 			return &Client{
 				Addr:   addr,
 				APIKey: apiKey,
-				HTTP:   &http.Client{Timeout: defaultTimeout},
+				HTTP: &http.Client{
+					Timeout:       defaultTimeout,
+					CheckRedirect: sameOriginRedirect,
+				},
 				opts:   opts,
 				tlsErr: err,
 			}
@@ -66,7 +80,7 @@ func New(addr, apiKey string, opts TLSOptions) *Client {
 		opts.RootCAs = pool
 	}
 	cfg, tlsErr := newTLSConfig(opts)
-	transport := &http.Transport{}
+	transport := &http.Transport{IdleConnTimeout: idleConnTimeout}
 	if cfg != nil {
 		transport.TLSClientConfig = cfg
 	}
@@ -74,12 +88,26 @@ func New(addr, apiKey string, opts TLSOptions) *Client {
 		Addr:   addr,
 		APIKey: apiKey,
 		HTTP: &http.Client{
-			Timeout:   defaultTimeout,
-			Transport: transport,
+			Timeout:       defaultTimeout,
+			Transport:     transport,
+			CheckRedirect: sameOriginRedirect,
 		},
 		opts:   opts,
 		tlsErr: tlsErr,
 	}
+}
+
+// sameOriginRedirect refuses to forward the console API key to a different
+// origin or a downgraded scheme. Go's default redirect policy strips
+// Authorization but not X-API-KEY.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("unifi: stopped after 10 redirects")
+	}
+	if len(via) == 0 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+		return errors.New("unifi: refusing a console redirect to a different origin")
+	}
+	return nil
 }
 
 // StatusError is returned by any Client method when the console responds
@@ -98,7 +126,8 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("unifi: %s %s: HTTP %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
 }
 
-// IsNotFound reports whether err is a StatusError with a 404 status, // i.e. the console already agrees the resource doesn't exist.
+// IsNotFound reports whether err is a StatusError with a 404 status:
+// i.e. the console already agrees the resource doesn't exist.
 func IsNotFound(err error) bool {
 	var se *StatusError
 	return errors.As(err, &se) && se.StatusCode == http.StatusNotFound
@@ -153,12 +182,15 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("unifi: reading response body: %w", err)
 	}
+	if len(respBody) > maxResponseBytes {
+		return fmt.Errorf("unifi: %s %s: response body exceeds %d bytes", method, path, maxResponseBytes)
+	}
 	if resp.StatusCode >= 300 {
-		return &StatusError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: string(respBody)}
+		return &StatusError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: truncateBody(respBody)}
 	}
 	if out == nil || len(respBody) == 0 {
 		return nil
@@ -167,6 +199,17 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return fmt.Errorf("unifi: decoding response from %s %s: %w", method, path, err)
 	}
 	return nil
+}
+
+// maxErrorBodyBytes bounds how much of an error response a StatusError
+// carries, since its text ends up in logs and on web UI pages.
+const maxErrorBodyBytes = 1024
+
+func truncateBody(b []byte) string {
+	if len(b) <= maxErrorBodyBytes {
+		return string(b)
+	}
+	return string(b[:maxErrorBodyBytes]) + "... (truncated)"
 }
 
 // resolveSiteID maps a site's console-visible name to the internal UUID the

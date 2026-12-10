@@ -1,21 +1,33 @@
 {{define "content"}}
-<div class="topo-card-header">
-  <h1 style="margin:0">Topology</h1>
-  <a class="fab" href="/sites/new">+ Add Site</a>
+<div class="page-head">
+  <div>
+    <h1>Overview</h1>
+    <div class="sub">Hub-and-spoke health, sync state and live tunnel throughput.</div>
+  </div>
+  <div class="actions"><a class="btn primary" href="/sites/new">+ Add site</a></div>
 </div>
 {{$v := .View}}
-{{if $v.HasHub}}
-<p class="muted">Hub throughput (all tunnels):
-  <strong data-throughput-total="rx">&darr; {{if $v.RateRx}}{{$v.RateRx}}{{else}}-{{end}}</strong> &nbsp;
-  <strong data-throughput-total="tx">&uarr; {{if $v.RateTx}}{{$v.RateTx}}{{else}}-{{end}}</strong>
-  <span class="muted" data-throughput-total="window">{{if $v.RateWindow}}(over {{$v.RateWindow}}){{end}}</span>
-</p>
-{{end}}
 {{if $v.Unsupported}}
-<div class="banner fail">Star view needs hub-and-spoke topology (currently: {{$v.Topology}}). <a class="link" href="/settings">Change topology</a>.</div>
+<div class="banner fail">Star view needs hub-and-spoke topology (currently: {{$v.Topology}}).</div>
 {{else if not $v.HasHub}}
 <div class="banner fail">No hub site yet - <a class="link" href="/sites/new">add one</a> to see the star view.</div>
 {{else}}
+<section class="grid">
+  <div class="card">
+    <div class="k">Synced</div>
+    <div class="v">{{$v.HealthyCount}} out of {{$v.SpokeCount}}</div>
+  </div>
+  <div class="card">
+    <div class="k">Attention</div>
+    <div class="v{{if $v.AttentionCount}} bad{{end}}">{{$v.AttentionCount}}</div>
+    <div class="s">failed or paused</div>
+  </div>
+  <div class="card">
+    <div class="k">Hub throughput</div>
+    <div class="v small"><span data-throughput-total="rx">{{if $v.RateRx}}&darr; {{$v.RateRx}}{{else}}&mdash;{{end}}</span> <span data-throughput-total="tx">{{if $v.RateTx}}&uarr; {{$v.RateTx}}{{else}}&mdash;{{end}}</span></div>
+    <div class="s" data-throughput-total="window">{{if $v.RateWindow}}(over {{$v.RateWindow}}){{end}}</div>
+  </div>
+</section>
 <div class="topo-layout">
   <div>
     <div class="card topo-card">
@@ -37,27 +49,27 @@
     </div>
     <div class="legend">
       <span class="legend-item"><span class="dotlegend hub"></span> hub</span>
-      <span class="legend-item"><span class="dotlegend ok"></span> synced ok</span>
-      <span class="legend-item"><span class="dotlegend fail"></span> sync failed</span>
+      <span class="legend-item"><span class="dotlegend ok"></span> synced</span>
+      <span class="legend-item"><span class="dotlegend fail"></span> failed</span>
       <span class="legend-item"><span class="dotlegend warn"></span> routes disabled by hand</span>
       <span class="legend-item"><span class="dotlegend unknown"></span> never synced</span>
     </div>
-    <p class="muted">Click a spoke to view its WireGuard config.</p>
   </div>
   <div class="card info-card" aria-label="Tunnel throughput">
-    <span class="detail-label">Tunnel throughput</span>
+    <div class="panel-head"><h2>Tunnel throughput</h2><span class="right">live</span></div>
     {{if $v.Peers}}
     <table>
-      <thead><tr><th>Site</th><th>Rate</th></tr></thead>
+      <thead><tr><th>Site</th><th class="num">Rate</th></tr></thead>
       <tbody>
       {{range $v.Peers}}
-      <tr><td>{{.Name}}</td><td data-throughput-site="{{.ID}}">{{if .Rate}}{{.Rate}}{{else}}<span class="muted">-</span>{{end}}</td></tr>
+      <tr><td>{{.Name}}</td><td class="num" data-throughput-site="{{.ID}}">{{if .Rate}}{{.Rate}}{{else}}<span class="muted">-</span>{{end}}</td></tr>
       {{end}}
       </tbody>
     </table>
     {{else}}
     <p class="muted">No other sites yet.</p>
     {{end}}
+    <p class="hint">Click a spoke to open its site details and WireGuard config.</p>
   </div>
 </div>
 {{end}}

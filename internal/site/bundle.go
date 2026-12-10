@@ -17,10 +17,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/hutchx86/diy-sdwan/internal/wgkeys"
 )
 
 const (
@@ -179,6 +182,13 @@ func (s Site) clone() *Site {
 	if s.Exposure != nil {
 		c.Exposure = s.Exposure.clone()
 	}
+	if s.Fritzbox != nil {
+		f := *s.Fritzbox
+		if s.Fritzbox.DNS != nil {
+			f.DNS = append([]string(nil), s.Fritzbox.DNS...)
+		}
+		c.Fritzbox = &f
+	}
 	return &c
 }
 
@@ -256,8 +266,27 @@ func (inv *Inventory) Validate() error {
 			errs = append(errs, fmt.Errorf("site %q has invalid role %q", s.ID, s.Role))
 		}
 
-		if _, err := normalizeLANSubnets(s.LANSubnets); err != nil {
+		if normalized, err := normalizeLANSubnets(s.LANSubnets); err != nil {
 			errs = append(errs, fmt.Errorf("site %q: %w", s.ID, err))
+		} else if err := inv.validateLANsAgainstOverlay(normalized); err != nil {
+			errs = append(errs, fmt.Errorf("site %q: %w", s.ID, err))
+		}
+
+		switch s.Kind {
+		case "", KindUniFi, KindFritzbox:
+		default:
+			errs = append(errs, fmt.Errorf("site %q has invalid kind %q", s.ID, s.Kind))
+		}
+		if s.WireGuard.ListenPort != 0 && (s.WireGuard.ListenPort < 1 || s.WireGuard.ListenPort > 65535) {
+			errs = append(errs, fmt.Errorf("site %q has listen port %d outside 1..65535", s.ID, s.WireGuard.ListenPort))
+		}
+		if err := validateAdvertisedEndpoint(s.WireGuard.AdvertisedEndpoint); err != nil {
+			errs = append(errs, fmt.Errorf("site %q: %w", s.ID, err))
+		}
+		if s.ConsoleCertURL != "" {
+			if u, err := url.Parse(s.ConsoleCertURL); err != nil || u.Scheme != "https" || u.Host == "" {
+				errs = append(errs, fmt.Errorf("site %q consoleCertURL must be an https URL", s.ID))
+			}
 		}
 
 		if s.IsFritzbox() {
@@ -278,18 +307,17 @@ func (inv *Inventory) Validate() error {
 				// first sync.
 				errs = append(errs, fmt.Errorf("site %q has no overlay IP", s.ID))
 			} else {
-				ip, _, err := parseIPv4CIDR(ipStr)
+				ip, siteNet, err := parseIPv4CIDR(ipStr)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("site %q: overlay IP: %w", s.ID, err))
+				} else if ones, _ := siteNet.Mask.Size(); ones != 32 {
+					errs = append(errs, fmt.Errorf("site %q: overlay IP %s must be a single /32 address", s.ID, ipStr))
+				} else if overlayNet != nil && !overlayNet.Contains(ip) {
+					errs = append(errs, fmt.Errorf("site %q: overlay IP %s is outside the overlay CIDR %s", s.ID, ipStr, overlayCIDR))
+				} else if seenIP[ip.String()] {
+					errs = append(errs, fmt.Errorf("duplicate overlay IP %s (site %q)", ipStr, s.ID))
 				} else {
-					if overlayNet != nil && !overlayNet.Contains(ip) {
-						errs = append(errs, fmt.Errorf("site %q: overlay IP %s is outside the overlay CIDR %s", s.ID, ipStr, overlayCIDR))
-					}
-					if seenIP[ip.String()] {
-						errs = append(errs, fmt.Errorf("duplicate overlay IP %s (site %q)", ipStr, s.ID))
-					} else {
-						seenIP[ip.String()] = true
-					}
+					seenIP[ip.String()] = true
 				}
 			}
 		}
@@ -307,8 +335,8 @@ func (inv *Inventory) Validate() error {
 		}
 	}
 
-	if inv.Topology == TopologyHubSpoke && len(inv.Sites) > 0 && hubs != 1 {
-		errs = append(errs, fmt.Errorf("hub-and-spoke inventory has %d hubs, want exactly 1", hubs))
+	if inv.Topology == TopologyHubSpoke && len(inv.Sites) > 0 && hubs < 1 {
+		errs = append(errs, fmt.Errorf("hub-and-spoke inventory has %d hubs, need at least 1", hubs))
 	}
 
 	errs = append(errs, inv.subnetOverlaps()...)
@@ -332,6 +360,13 @@ func (inv *Inventory) ValidateSecrets() error {
 		}
 		if s.WireGuard.PublicKey == "" {
 			errs = append(errs, fmt.Errorf("site %q has no WireGuard public key", s.ID))
+		} else if s.WireGuard.PrivateKey != "" {
+			derived, err := wgkeys.PublicFromPrivate(s.WireGuard.PrivateKey)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("site %q: %w", s.ID, err))
+			} else if derived != s.WireGuard.PublicKey {
+				errs = append(errs, fmt.Errorf("site %q has a mismatched WireGuard keypair", s.ID))
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -361,12 +396,18 @@ func (inv *Inventory) subnetOverlaps() []error {
 }
 
 func parseIPv4CIDR(s string) (ip4 net.IP, n *net.IPNet, err error) {
+	if strings.Contains(s, ":") {
+		return nil, nil, fmt.Errorf("%q is IPv6 or IPv4-mapped, only plain IPv4 is supported", s)
+	}
 	ip, ipnet, err := net.ParseCIDR(s)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%q is not a valid CIDR: %w", s, err)
 	}
 	if ip.To4() == nil || ipnet.IP.To4() == nil {
 		return nil, nil, fmt.Errorf("%q is IPv6, only IPv4 is supported", s)
+	}
+	if !ip.Equal(ipnet.IP.Mask(ipnet.Mask)) {
+		return nil, nil, fmt.Errorf("%q has host bits set; use the network address %s", s, ipnet.String())
 	}
 	return ip, ipnet, nil
 }
@@ -394,8 +435,13 @@ func (inv *Inventory) MergeFrom(src *Inventory, srcRedacted, overwrite bool) (Me
 	}
 
 	merged := inv.Clone()
-	if len(merged.Sites) == 0 && src.Topology != "" {
-		merged.Topology = src.Topology
+	if len(merged.Sites) == 0 {
+		if src.Topology != "" {
+			merged.Topology = src.Topology
+		}
+		if src.OverlayCIDR != "" {
+			merged.OverlayCIDR = src.OverlayCIDR
+		}
 	}
 	if merged.OverlayCIDR == "" {
 		merged.OverlayCIDR = src.OverlayCIDR
@@ -421,7 +467,10 @@ func (inv *Inventory) MergeFrom(src *Inventory, srcRedacted, overwrite bool) (Me
 			updated := *s.clone()
 			if srcRedacted {
 				updated.APIKey = existing.APIKey
-				updated.WireGuard.PrivateKey = existing.WireGuard.PrivateKey
+				// The source has no private key and may belong to a different
+				// deployment. Preserve the target's complete WireGuard block so
+				// a public key is never paired with another private key.
+				updated.WireGuard = existing.WireGuard
 				if updated.ConsoleCertFingerprint == "" {
 					updated.ConsoleCertFingerprint = existing.ConsoleCertFingerprint
 				}

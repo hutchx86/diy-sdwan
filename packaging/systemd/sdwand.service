@@ -19,8 +19,28 @@ ConfigurationDirectory=sdwand
 
 NoNewPrivileges=true
 ProtectSystem=strict
+# ProtectSystem=strict leaves StateDirectory writable but not
+# ConfigurationDirectory. The daemon saves the inventory and reporter.json
+# here (web UI, control loop, endpoint updates), so it must be writable.
+ReadWritePaths=/etc/sdwand
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# The root hub variant needs /dev/net/tun, CAP_NET_ADMIN and write access to
+# /etc/wireguard and /etc/sysctl.d; override the hardening there rather than
+# weakening this base unit.
 
 # Put secrets (SESSION_KEY, OIDC_CLIENT_SECRET) in an EnvironmentFile owned
 # by sdwand, mode 0600. Flags are visible in ps and systemctl status.
@@ -36,6 +56,15 @@ PrivateTmp=true
 # -manage-hub-wg is only for the hub. It needs wireguard-tools, User=root
 # because wg-quick requires uid 0, and ReadWritePaths=/etc/wireguard
 # /etc/sysctl.d. -wg-live-stats only needs AmbientCapabilities=CAP_NET_ADMIN.
+#
+# -enforce-hub-forwarding is also hub-only and needs root (or a working
+# CAP_NET_ADMIN setup) to program iptables. As User=sdwand it fails with
+# permission denied and enforces nothing, loudly in the log every 2 seconds.
+# If you remove the flag, clear the chains it left behind:
+#   iptables -D FORWARD -j SDWAN_FWD
+#   iptables -F SDWAN_FWD && iptables -X SDWAN_FWD
+#   iptables -F SDWAN_FWD_A && iptables -X SDWAN_FWD_A
+#   iptables -F SDWAN_FWD_B && iptables -X SDWAN_FWD_B
 #
 # Stock consoles use a self-signed certificate. Pin each one with
 # `sdwand pin-site <site-id>` or pass -console-ca-file; avoid

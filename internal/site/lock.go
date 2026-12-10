@@ -29,6 +29,9 @@ func Update(path string, mutate func(*Inventory) error) (*Inventory, error) {
 	if err := mutate(inv); err != nil {
 		return inv, err
 	}
+	if err := inv.Validate(); err != nil {
+		return inv, fmt.Errorf("site: refusing to save an invalid inventory: %w", err)
+	}
 	if err := inv.Save(path); err != nil {
 		return inv, err
 	}

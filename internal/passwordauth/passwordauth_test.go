@@ -185,14 +185,19 @@ func TestMiddleware_RedirectsWithoutCookie(t *testing.T) {
 }
 
 func TestMiddleware_AllowsValidSession(t *testing.T) {
-	a := newTestAuthenticator(t, filepath.Join(t.TempDir(), "passwd.json"))
+	path := filepath.Join(t.TempDir(), "passwd.json")
+	if err := SetPassword(path, "admin", "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	creds, _ := LoadCredentials(path)
+	a := newTestAuthenticator(t, path)
 	var gotSession websession.Session
 	handler := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotSession, _ = SessionFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour)})
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: creds.version()})
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
 	rec := httptest.NewRecorder()
@@ -207,12 +212,17 @@ func TestMiddleware_AllowsValidSession(t *testing.T) {
 }
 
 func TestMiddleware_RejectsPostWithoutCSRF(t *testing.T) {
-	a := newTestAuthenticator(t, filepath.Join(t.TempDir(), "passwd.json"))
+	path := filepath.Join(t.TempDir(), "passwd.json")
+	if err := SetPassword(path, "admin", "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	creds, _ := LoadCredentials(path)
+	a := newTestAuthenticator(t, path)
 	handler := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("handler should not run without a CSRF token")
 	}))
 
-	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour)})
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: creds.version()})
 	req := httptest.NewRequest(http.MethodPost, "/settings", nil)
 	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
 	rec := httptest.NewRecorder()
@@ -224,12 +234,17 @@ func TestMiddleware_RejectsPostWithoutCSRF(t *testing.T) {
 }
 
 func TestMiddleware_AllowsPostWithCSRF(t *testing.T) {
-	a := newTestAuthenticator(t, filepath.Join(t.TempDir(), "passwd.json"))
+	path := filepath.Join(t.TempDir(), "passwd.json")
+	if err := SetPassword(path, "admin", "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	creds, _ := LoadCredentials(path)
+	a := newTestAuthenticator(t, path)
 	handler := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour)})
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: creds.version()})
 	req := httptest.NewRequest(http.MethodPost, "/settings", nil)
 	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
 	req.Header.Set("X-CSRF-Token", "csrf-token")
@@ -261,5 +276,59 @@ func TestNew_RejectsShortSessionKey(t *testing.T) {
 func TestNew_RejectsEmptyCredentialsPath(t *testing.T) {
 	if _, err := New(Config{SessionKey: testKey}); err == nil {
 		t.Fatal("expected an error for an empty CredentialsPath")
+	}
+}
+
+func TestLogoutHandler_RevokesSessionCookie(t *testing.T) {
+	a := newTestAuthenticator(t, filepath.Join(t.TempDir(), "passwd.json"))
+	logout := a.Middleware(http.HandlerFunc(a.LogoutHandler))
+	page := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	const csrf = "logout-revocation-token"
+	cookieValue, _ := websession.Sign(testKey, websession.Session{Subject: "admin", CSRF: csrf, Expiry: time.Now().Add(time.Hour)})
+	cookie := &http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue}
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", csrf)
+	rec := httptest.NewRecorder()
+	logout.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("logout status = %d, want 302", rec.Code)
+	}
+
+	// A copy of the cookie kept after logout must no longer authenticate.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	page.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/auth/login" {
+		t.Fatalf("replayed cookie after logout: status %d location %q, want a redirect to /auth/login", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestMiddleware_RejectsSessionAfterPasswordChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "passwd.json")
+	if err := SetPassword(path, "admin", "first-pass"); err != nil {
+		t.Fatal(err)
+	}
+	creds, _ := LoadCredentials(path)
+	a := newTestAuthenticator(t, path)
+	cookieValue, _ := websession.Sign(testKey, websession.Session{
+		Subject: "admin", CSRF: "csrf-token", Expiry: time.Now().Add(time.Hour), Version: creds.SessionVersion(),
+	})
+	if err := SetPassword(path, "admin", "second-pass"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: websession.DefaultCookieName, Value: cookieValue})
+	rec := httptest.NewRecorder()
+	a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("an old credential version must not reach the handler")
+	})).ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("old session status = %d, want a login redirect", rec.Code)
 	}
 }

@@ -68,9 +68,8 @@ func (c *Client) ListFirewallZones(ctx context.Context, siteID string) ([]Firewa
 // request ("action.allowReturnTraffic must
 // not be null"; Go's zero value for bool serializes as `false`, not
 // omitted, so this needs no special handling beyond the field existing).
-// Left false: firewallsync already creates the reverse-direction policy
-// explicitly for each zone pair (see desired's lan-to-vpn/vpn-to-lan
-// pair), so relying on this console-side auto-return-traffic shortcut
+// Left false: firewallsync creates the tunnel-to-LAN policy explicitly for
+// each zone pair, so relying on this console-side auto-return-traffic shortcut
 // instead would be redundant with what this package already manages.
 type FirewallPolicyAction struct {
 	Type               string `json:"type"` // "ALLOW" | "BLOCK" | "REJECT"

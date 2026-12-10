@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,30 +26,68 @@ import (
 )
 
 const (
-	DefaultInterval     = 5 * time.Second
-	DefaultTimeout      = 10 * time.Second
-	minBackoff          = 5 * time.Second
-	maxBackoff          = time.Minute
-	unauthorizedBackoff = 5 * time.Minute
-	maxRecent           = 100
-	runTimeout          = 50 * time.Second
+	DefaultInterval           = 5 * time.Second
+	DefaultTimeout            = 10 * time.Second
+	minBackoff                = 5 * time.Second
+	maxBackoff                = time.Minute
+	unauthorizedBackoff       = 5 * time.Minute
+	unknownIntegrationBackoff = 60 * time.Second
+	maxRecent                 = 100
+	runTimeout                = 50 * time.Second
 )
 
 var errUnauthorized = errors.New("control: unauthorized")
+
+type pollError struct {
+	status     int
+	retryAfter time.Duration
+	code       string
+}
+
+func (e *pollError) Error() string { return fmt.Sprintf("unexpected HTTP %d", e.status) }
+
+func pollRetryAfter(err error) time.Duration {
+	var pe *pollError
+	if errors.As(err, &pe) {
+		return pe.retryAfter
+	}
+	return 0
+}
+
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return min(time.Duration(secs)*time.Second, 15*time.Minute)
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return min(d, 15*time.Minute)
+		}
+	}
+	return 0
+}
 
 // Config is the control loop's runtime configuration. Endpoint is the
 // orchestrator base URL, not the report URL; ConfigFromEnv derives it from
 // the reporter endpoint.
 type Config struct {
-	Endpoint string
-	Key      string
-	CAFile   string
-	Interval time.Duration
-	Timeout  time.Duration
+	Endpoint    string
+	Key         string
+	CAFile      string
+	HistoryPath string
+	Interval    time.Duration
+	Timeout     time.Duration
 
-	logf       func(format string, args ...any)
 	sleep      func(ctx context.Context, d time.Duration) bool
 	httpClient *http.Client
+	status     func(string)
+	caDigest   string
 }
 
 // Executor runs one action and returns its result payload.
@@ -58,44 +98,66 @@ type Executor interface {
 // ConfigFromEnv reads DIY_ORCHESTRATOR_CONTROL_KEY and derives the API base
 // from the reporter endpoint. It returns on=false when the key is unset, so
 // existing deployments keep monitoring without control.
-func ConfigFromEnv(reportEndpoint, caFile string) (Config, bool, error) {
+func ConfigFromEnv(reportEndpoint, caFile string, policy reporter.HTTPPolicy) (Config, bool, error) {
+	return configForKey(reportEndpoint, caFile, policy, strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY")))
+}
+
+// ConfigFromEnvOrFile prefers DIY_ORCHESTRATOR_CONTROL_KEY and otherwise reads
+// control.json, which the settings page writes. A missing file means control
+// is off. policy is the reporter's plain-http policy: the control loop talks
+// to the same orchestrator and carries a more powerful key, so it never
+// accepts a scheme the reporter would refuse.
+func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy reporter.HTTPPolicy, keyPath string) (Config, bool, error) {
 	key := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY"))
+	if key == "" {
+		var err error
+		key, err = LoadKeyFile(keyPath)
+		if err != nil {
+			return Config{}, false, err
+		}
+	}
+	return configForKey(reportEndpoint, caFile, policy, key)
+}
+
+func configForKey(reportEndpoint, caFile string, policy reporter.HTTPPolicy, key string) (Config, bool, error) {
 	if key == "" {
 		return Config{}, false, nil
 	}
 	if !strings.HasPrefix(key, "diyo_") {
-		return Config{}, false, errors.New("DIY_ORCHESTRATOR_CONTROL_KEY does not look like a control key (expected diyo_<id>_<secret>)")
+		return Config{}, false, errors.New("control key does not look like a control key (expected diyo_<id>_<secret>)")
 	}
-	base, err := controlBase(reportEndpoint)
+	base, err := controlBase(reportEndpoint, policy)
 	if err != nil {
 		return Config{}, false, err
 	}
+	caFile = strings.TrimSpace(caFile)
 	return Config{
 		Endpoint: base,
 		Key:      key,
-		CAFile:   strings.TrimSpace(caFile),
+		CAFile:   caFile,
 		Interval: DefaultInterval,
 		Timeout:  DefaultTimeout,
+		caDigest: caVersion(caFile),
 	}, true, nil
 }
 
 // controlBase turns a full /api/v1/report URL into the API base. The
 // report endpoint is the only orchestrator URL the operator configures, so
 // the control loop reuses its scheme, host and path prefix.
-func controlBase(reportEndpoint string) (string, error) {
+func controlBase(reportEndpoint string, policy reporter.HTTPPolicy) (string, error) {
 	raw := strings.TrimSpace(reportEndpoint)
 	if raw == "" {
-		return "", errors.New("DIY_ORCHESTRATOR_CONTROL_KEY is set but no orchestrator report endpoint is configured")
+		return "", errors.New("a control key is set but no orchestrator report endpoint is configured")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("parsing orchestrator endpoint: %w", err)
 	}
-	if u.Scheme != "https" {
-		return "", errors.New("orchestrator endpoint must use https")
-	}
 	if u.Host == "" {
 		return "", errors.New("orchestrator endpoint must include a host")
+	}
+	if err := reporter.CheckEndpointScheme(u, policy); err != nil {
+		return "", fmt.Errorf("orchestrator endpoint: %w", err)
 	}
 	if u.User != nil {
 		return "", errors.New("orchestrator endpoint must not contain userinfo")
@@ -135,13 +197,18 @@ type Client struct {
 	key      string
 	interval time.Duration
 	http     *http.Client
+	pollHTTP *http.Client
 	exec     Executor
 	logf     func(format string, args ...any)
 	sleep    func(ctx context.Context, d time.Duration) bool
+	status   func(string)
 
-	mu    sync.Mutex
-	done  map[string]outcome
-	order []string
+	mu         sync.Mutex
+	done       map[string]outcome
+	order      []string
+	history    map[string]string
+	historyErr string
+	statePath  string
 }
 
 // New builds a control client. The HTTP client uses the reporter's TLS
@@ -168,7 +235,7 @@ func New(cfg Config, exec Executor, logf func(format string, args ...any)) (*Cli
 	hc := cfg.httpClient
 	if hc == nil {
 		var err error
-		hc, err = reporter.NewHTTPClient(cfg.CAFile, cfg.Timeout)
+		hc, err = reporter.NewHTTPClient(cfg.Endpoint, cfg.CAFile, cfg.Timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -177,16 +244,110 @@ func New(cfg Config, exec Executor, logf func(format string, args ...any)) (*Cli
 	if sleep == nil {
 		sleep = sleepCtx
 	}
-	return &Client{
-		base:     strings.TrimSuffix(cfg.Endpoint, "/"),
-		key:      cfg.Key,
-		interval: cfg.Interval,
-		http:     hc,
-		exec:     exec,
-		logf:     logf,
-		sleep:    sleep,
-		done:     make(map[string]outcome),
-	}, nil
+	pollHTTP := *hc
+	if pollHTTP.Timeout < 30*time.Second {
+		pollHTTP.Timeout = 30 * time.Second
+	}
+	client := &Client{
+		base:      strings.TrimSuffix(cfg.Endpoint, "/"),
+		key:       cfg.Key,
+		interval:  cfg.Interval,
+		pollHTTP:  &pollHTTP,
+		http:      hc,
+		exec:      exec,
+		logf:      logf,
+		sleep:     sleep,
+		status:    cfg.status,
+		done:      make(map[string]outcome),
+		history:   make(map[string]string),
+		statePath: cfg.HistoryPath,
+	}
+	client.loadHistory()
+	if client.historyErr != "" {
+		logf("control: history %s: %s", cfg.HistoryPath, client.historyErr)
+	}
+	return client, nil
+}
+
+func (c *Client) loadHistory() {
+	if c.statePath == "" {
+		return
+	}
+	data, err := os.ReadFile(c.statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		c.historyErr = err.Error()
+		return
+	}
+	var payload struct {
+		Seen map[string]string `json:"seen"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		c.historyErr = err.Error()
+		return
+	}
+	if payload.Seen == nil {
+		c.historyErr = "seen map is missing"
+		return
+	}
+	for id, status := range payload.Seen {
+		c.history[id] = status
+	}
+}
+
+func (c *Client) saveStatus(id, status string) error {
+	if c.statePath == "" {
+		return nil
+	}
+	updated := make(map[string]string, len(c.history)+1)
+	for key, value := range c.history {
+		updated[key] = value
+	}
+	updated[id] = status
+	for len(updated) > 200 {
+		for key := range updated {
+			if key != id {
+				delete(updated, key)
+				break
+			}
+		}
+	}
+	data, err := json.Marshal(map[string]any{"seen": updated})
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(c.statePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".control-history-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, c.statePath); err != nil {
+		return err
+	}
+	c.history = updated
+	return nil
 }
 
 // Run polls until ctx is cancelled. It logs only command IDs and HTTP
@@ -198,12 +359,29 @@ func (c *Client) Run(ctx context.Context) {
 		if err != nil {
 			if errors.Is(err, errUnauthorized) {
 				c.logf("control: unauthorized; check DIY_ORCHESTRATOR_CONTROL_KEY")
+				c.setStatus("unauthorized; check the control key")
 				if !c.sleep(ctx, unauthorizedBackoff) {
 					return
 				}
 				continue
 			}
+			var pe *pollError
+			if errors.As(err, &pe) && pe.code == "unknown_integration" {
+				c.logf("control: integration is not installed; retrying in %s", unknownIntegrationBackoff)
+				c.setStatus("integration is not installed")
+				if !c.sleep(ctx, unknownIntegrationBackoff) {
+					return
+				}
+				continue
+			}
 			c.logf("control: polling: %v", err)
+			c.setStatus("polling: " + err.Error())
+			if retry := pollRetryAfter(err); retry > 0 {
+				if !c.sleep(ctx, retry) {
+					return
+				}
+				continue
+			}
 			if !c.sleep(ctx, jitter(backoff)) {
 				return
 			}
@@ -216,6 +394,7 @@ func (c *Client) Run(ctx context.Context) {
 			continue
 		}
 		backoff = c.interval
+		c.setStatus("")
 		if cmd == nil {
 			if !c.sleep(ctx, c.interval) {
 				return
@@ -229,13 +408,27 @@ func (c *Client) Run(ctx context.Context) {
 	}
 }
 
+func (c *Client) setStatus(message string) {
+	if c.status == nil {
+		return
+	}
+	if c.historyErr != "" {
+		if message == "" {
+			message = "control history unreadable"
+		} else {
+			message += "; control history unreadable"
+		}
+	}
+	c.status(message)
+}
+
 func (c *Client) next(ctx context.Context) (*command, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/v1/commands", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/v1/commands?wait=25s", nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
-	resp, err := c.http.Do(req)
+	resp, err := c.pollHTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -249,8 +442,21 @@ func (c *Client) next(ctx context.Context) (*command, error) {
 		return nil, errUnauthorized
 	case http.StatusOK:
 	default:
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-		return nil, fmt.Errorf("unexpected HTTP %d", resp.StatusCode)
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		code := ""
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(data, &payload) == nil {
+			code = payload.Error.Code
+		}
+		return nil, &pollError{
+			status:     resp.StatusCode,
+			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+			code:       code,
+		}
 	}
 
 	var out nextResponse
@@ -263,9 +469,47 @@ func (c *Client) next(ctx context.Context) (*command, error) {
 	return out.Command, nil
 }
 
+// retryableAction reports whether re-executing a command that was persisted
+// as "running" before a restart is safe. Reads and desired-state setters are
+// idempotent; create/delete/toggle operations are not.
+func retryableAction(action string) bool {
+	switch action {
+	case "site.sync", "site.update", "site.config", "routes.set_enabled",
+		"endpoint.set", "cert.pin", "hub.apply":
+		return true
+	}
+	return false
+}
+
 func (c *Client) handle(ctx context.Context, cmd *command) {
+	if c.historyErr != "" {
+		c.post(ctx, cmd.ID, outcome{status: "failed", err: "state_unreadable: " + c.historyErr})
+		return
+	}
 	if prior, ok := c.recent(cmd.ID); ok {
 		c.post(ctx, cmd.ID, prior)
+		return
+	}
+	if status, ok := c.history[cmd.ID]; ok {
+		if status == "running" && retryableAction(cmd.Action) {
+			// The daemon died after persisting "running" but before (or
+			// during) an idempotent action. Re-executing it is safe and
+			// preserves the orchestrator's at-least-once attempt budget.
+			delete(c.history, cmd.ID)
+		} else {
+			res := outcome{status: "failed", err: "duplicate_failed"}
+			switch status {
+			case "succeeded":
+				res = outcome{status: "succeeded", value: map[string]any{"duplicate": true}}
+			case "running":
+				res.err = "result_unknown: command was started before the control loop restarted"
+			}
+			c.post(ctx, cmd.ID, res)
+			return
+		}
+	}
+	if err := c.saveStatus(cmd.ID, "running"); err != nil {
+		c.post(ctx, cmd.ID, outcome{status: "failed", err: "state_not_writable: " + err.Error()})
 		return
 	}
 
@@ -276,6 +520,9 @@ func (c *Client) handle(ctx context.Context, cmd *command) {
 	res := outcome{status: "succeeded", value: value, at: time.Now()}
 	if err != nil {
 		res = outcome{status: "failed", err: err.Error(), at: time.Now()}
+	}
+	if saveErr := c.saveStatus(cmd.ID, res.status); saveErr != nil {
+		c.logf("control: persist result status for %s: %v", cmd.ID, saveErr)
 	}
 	c.remember(cmd.ID, res)
 	c.post(ctx, cmd.ID, res)

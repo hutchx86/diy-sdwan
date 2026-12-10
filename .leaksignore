@@ -4,3 +4,8 @@
 allow:10\.(?:0|5|8|9|100)\.
 allow:172\.16\.
 allow:192\.168\.(?:0|1|50|178)\.
+# Named examples in the HTTP-policy tests and Settings copy.
+allow:100\.101\.102\.103
+allow:fd00::1
+allow:100\.64\.0\.0
+allow:fc00::

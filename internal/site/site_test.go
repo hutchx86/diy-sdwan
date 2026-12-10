@@ -211,7 +211,7 @@ func TestSetConsoleCertURL_RejectsNonHTTPURL(t *testing.T) {
 	if _, err := inv.AddSite("site-a", "Site A", "10.0.0.2", "key-a", []string{"10.0.1.0/24"}, RoleSpoke); err != nil {
 		t.Fatalf("AddSite: %v", err)
 	}
-	for _, bad := range []string{"not a url", "example.com/cert.pem", "ftp://example.com/cert.pem", "file:///etc/passwd"} {
+	for _, bad := range []string{"not a url", "example.com/cert.pem", "ftp://example.com/cert.pem", "file:///etc/passwd", "http://example.com/cert.pem"} {
 		if err := inv.SetConsoleCertURL("site-a", bad); err == nil {
 			t.Errorf("SetConsoleCertURL(%q) succeeded, want an error", bad)
 		}
@@ -724,6 +724,13 @@ func TestValidate_RejectsBadDisabledPeers(t *testing.T) {
 
 func TestUpdate_ConcurrentWritersDoNotLoseUpdates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sites.json")
+	seed := &Inventory{Topology: TopologyHubSpoke, OverlayCIDR: DefaultOverlayCIDR}
+	if _, err := seed.AddSite("hub", "Hub", "10.0.0.1", "hub-key", []string{"10.8.1.0/24"}, RoleHub); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Save(path); err != nil {
+		t.Fatal(err)
+	}
 
 	const writers = 24
 	var wg sync.WaitGroup
@@ -753,8 +760,11 @@ func TestUpdate_ConcurrentWritersDoNotLoseUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(got.Sites) != writers {
-		t.Fatalf("final inventory has %d sites, want all %d (lost-update race)", len(got.Sites), writers)
+	if len(got.Sites) != writers+1 {
+		t.Fatalf("final inventory has %d sites, want the hub plus all %d writers", len(got.Sites), writers)
+	}
+	if got.Find("hub") == nil {
+		t.Error("seed hub was lost")
 	}
 	for i := 0; i < writers; i++ {
 		if got.Find(fmt.Sprintf("site-%02d", i)) == nil {
@@ -847,5 +857,135 @@ func TestSetLANSubnets_ReDerivesFritzboxAddressOnMove(t *testing.T) {
 	}
 	if got := inv.Find("box1").Fritzbox.LANAddress; got != "192.168.50.1" {
 		t.Errorf("LAN address after move = %q, want the derived 192.168.50.1", got)
+	}
+}
+
+func TestConsoleManagementIP(t *testing.T) {
+	for addr, want := range map[string]string{
+		"10.0.1.1":              "10.0.1.1",
+		"10.0.1.1:8443":         "10.0.1.1",
+		"::ffff:10.0.1.1":       "10.0.1.1",
+		"[::ffff:10.0.1.1]:443": "10.0.1.1",
+		"console.example.com":   "",
+		"fd00::1":               "",
+		"":                      "",
+	} {
+		if got := (Site{ConsoleAddr: addr}).ConsoleManagementIP(); got != want {
+			t.Errorf("ConsoleManagementIP(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
+
+func TestNormalizeLANSubnetsRejectsHostBits(t *testing.T) {
+	if _, err := normalizeLANSubnets([]string{"10.0.1.5/24"}); err == nil || !strings.Contains(err.Error(), "host bits") {
+		t.Fatalf("normalizeLANSubnets host bits = %v, want a host-bits error", err)
+	}
+	if _, err := normalizeLANSubnets([]string{"10.0.0.0/8"}); err != nil {
+		t.Fatalf("10.0.0.0/8 should parse at this layer: %v", err)
+	}
+}
+
+func TestAddSiteRejectsLANOverlappingOverlay(t *testing.T) {
+	inv := &Inventory{Topology: TopologyHubSpoke, OverlayCIDR: DefaultOverlayCIDR}
+	if _, err := inv.AddSite("hub", "Hub", "10.0.0.1", "key", []string{"10.0.0.0/8"}, RoleHub); err == nil ||
+		!strings.Contains(err.Error(), "overlaps the WireGuard overlay") {
+		t.Fatalf("AddSite LAN/overlay overlap = %v, want rejection", err)
+	}
+}
+
+func TestSetLANSubnetsRewritesExposure(t *testing.T) {
+	inv := bundleTestInventory(t)
+	if err := inv.SetExposure("site-b", &Exposure{
+		Egress: []PeerExposure{{SiteID: "site-a", Subnets: []string{"10.0.1.0/24"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := inv.SetExposure("site-a", &Exposure{
+		Ingress: []PeerExposure{{SiteID: "site-b", Subnets: []string{"10.0.1.0/24"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := inv.SetLANSubnets("site-a", []string{"10.0.9.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inv.Find("site-b").Exposure.Egress[0].Subnets[0]; got != "10.0.9.0/24" {
+		t.Fatalf("egress subnet = %q, want rewritten 10.0.9.0/24", got)
+	}
+	if got := inv.Find("site-a").Exposure.Ingress[0].Subnets[0]; got != "10.0.9.0/24" {
+		t.Fatalf("ingress subnet = %q, want rewritten 10.0.9.0/24", got)
+	}
+	if len(inv.Warnings) == 0 {
+		t.Fatal("LAN policy rewrite should leave a warning")
+	}
+}
+
+func TestMultipleHubsAndLastHubDeletion(t *testing.T) {
+	inv := bundleTestInventory(t)
+	if _, err := inv.AddSite("hub2", "Hub 2", "10.0.0.4", "hub2-key", []string{"10.9.1.0/24"}, RoleHub); err != nil {
+		t.Fatal(err)
+	}
+	if err := inv.Validate(); err != nil {
+		t.Fatalf("two hubs should validate: %v", err)
+	}
+	if err := inv.DeleteSite("hub"); err != nil {
+		t.Fatalf("deleting a non-last hub: %v", err)
+	}
+	if err := inv.DeleteSite("hub2"); err == nil {
+		t.Fatal("deleting the last hub should be refused")
+	}
+}
+
+func TestRedactedMergePreservesTargetWireGuard(t *testing.T) {
+	dst := bundleTestInventory(t)
+	before := dst.Find("site-a").WireGuard
+	src := dst.Clone()
+	src.Find("site-a").WireGuard = WireGuardConfig{
+		PrivateKey: "source-private",
+		PublicKey:  "source-public",
+		OverlayIP:  before.OverlayIP,
+	}
+	if _, err := dst.MergeFrom(src, true, true); err != nil {
+		t.Fatalf("MergeFrom: %v", err)
+	}
+	if got := dst.Find("site-a").WireGuard; got != before {
+		t.Fatalf("WireGuard block = %+v, want target %+v", got, before)
+	}
+}
+
+func TestCloneDeepCopiesFritzbox(t *testing.T) {
+	inv := &Inventory{Topology: TopologyHubSpoke, OverlayCIDR: DefaultOverlayCIDR}
+	if _, err := inv.AddFritzbox("box", "Box", "192.168.178.1", []string{"192.168.178.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	inv.Find("box").Fritzbox.DNS = []string{"1.1.1.1"}
+	clone := inv.Clone()
+	clone.Find("box").Fritzbox.DNS[0] = "9.9.9.9"
+	if got := inv.Find("box").Fritzbox.DNS[0]; got != "1.1.1.1" {
+		t.Fatalf("clone mutated the source Fritzbox DNS: %q", got)
+	}
+}
+
+func TestValidateSecretsRejectsMismatchedKeypair(t *testing.T) {
+	inv := &Inventory{Topology: TopologyHubSpoke, OverlayCIDR: DefaultOverlayCIDR}
+	if _, err := inv.AddSite("hub", "Hub", "10.0.0.1", "key", []string{"10.9.0.0/24"}, RoleHub); err != nil {
+		t.Fatal(err)
+	}
+	inv.Sites[0].WireGuard.PublicKey = "not-the-public-key"
+	if err := inv.ValidateSecrets(); err == nil || !strings.Contains(err.Error(), "mismatched") {
+		t.Fatalf("ValidateSecrets = %v, want a mismatched-keypair error", err)
+	}
+}
+
+func TestMergeIntoEmptyAdoptsSourceOverlay(t *testing.T) {
+	src := &Inventory{Topology: TopologyHubSpoke, OverlayCIDR: "10.8.1.0/24"}
+	if _, err := src.AddSite("hub", "Hub", "10.0.0.1", "key", []string{"10.9.0.0/24"}, RoleHub); err != nil {
+		t.Fatal(err)
+	}
+	dst := &Inventory{Topology: TopologyHubSpoke, OverlayCIDR: DefaultOverlayCIDR}
+	if _, err := dst.MergeFrom(src, false, false); err != nil {
+		t.Fatalf("MergeFrom: %v", err)
+	}
+	if dst.OverlayCIDR != "10.8.1.0/24" {
+		t.Fatalf("overlay = %q, want the source overlay", dst.OverlayCIDR)
 	}
 }

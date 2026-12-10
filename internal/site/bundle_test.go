@@ -213,7 +213,6 @@ func TestValidate_CatchesProblems(t *testing.T) {
 		{"unsafe site id", func(i *Inventory) { i.Sites[2].ID = "../b" }, "must match"},
 		{"invalid role", func(i *Inventory) { i.Sites[2].Role = "router" }, "invalid role"},
 		{"no hub", func(i *Inventory) { i.Sites[0].Role = RoleSpoke }, "hubs"},
-		{"two hubs", func(i *Inventory) { i.Sites[1].Role = RoleHub }, "hubs"},
 		{"overlapping subnets", func(i *Inventory) { i.Sites[2].LANSubnets = []string{"10.0.1.128/25"} }, "overlapping LAN subnets"},
 		{"bad LAN subnet", func(i *Inventory) { i.Sites[1].LANSubnets = []string{"garbage"} }, "LAN subnet"},
 		{"IPv6 LAN subnet", func(i *Inventory) { i.Sites[1].LANSubnets = []string{"2001:db8::/64"} }, "IPv6"},

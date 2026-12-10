@@ -8,12 +8,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
+	"github.com/hutchx86/diy-sdwan/internal/hoststats"
+	"github.com/hutchx86/diy-sdwan/internal/hubfw"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
 	"github.com/hutchx86/diy-sdwan/internal/reporter"
 	"github.com/hutchx86/diy-sdwan/internal/site"
@@ -39,6 +43,59 @@ type wgStatsConfig struct {
 	Interface string
 }
 
+// startHubForwarding reconciles the hub's iptables enforcement on startup and
+// every 2 seconds, so exposure and disabled-peer changes apply promptly. It
+// rewrites the chains only when the computed rule set changes or another
+// tool removed or displaced them. The Reconciler keeps the previous set live
+// until the new one is complete, so a rewrite never opens a gap.
+func startHubForwarding(ctx context.Context, invPath, iface string) {
+	fw := hubfw.Reconciler{Iface: iface}
+	var last []hubfw.Rule
+	appliedOnce := false
+	apply := func() {
+		inv, err := site.Load(invPath)
+		if err != nil {
+			log.Printf("sdwand: hub forwarding: loading inventory: %v", err)
+			return
+		}
+		rules, err := hubfw.Desired(inv)
+		if err != nil {
+			log.Printf("sdwand: hub forwarding: %v", err)
+			return
+		}
+		// Always reconcile once: an empty rule set is a real state that must
+		// clear a chain left over from a previous run, not "nothing changed".
+		// An unchanged rule set is re-applied only when another tool removed
+		// or displaced the chains.
+		if appliedOnce && slices.Equal(rules, last) {
+			if fw.Intact(ctx, rules) {
+				return
+			}
+			log.Printf("sdwand: hub forwarding: chains were changed outside sdwand, re-applying")
+		}
+		if err := fw.Apply(ctx, rules); err != nil {
+			log.Printf("sdwand: hub forwarding: %v", err)
+			return
+		}
+		last = rules
+		appliedOnce = true
+		log.Printf("sdwand: hub forwarding enforced (%d drop rules)", len(rules))
+	}
+	apply()
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				apply()
+			}
+		}
+	}()
+}
+
 // cmdServe is the actual long-running daemon: it re-syncs every spoke's
 // routes on a timer, and (if web.Addr is set) serves the management/
 // statistics web UI, until asked to stop. This is the entry point systemd
@@ -47,6 +104,10 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	started := time.Now()
+	hostStats := hoststats.NewCollector()
+	if hubWG.Enforce {
+		startHubForwarding(ctx, invPath, hubWG.Iface)
+	}
 
 	repCfg, repEnvSet, err := reporter.ConfigFromEnv()
 	if err != nil {
@@ -63,6 +124,8 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	hubWGCache := hubwg.NewHashCache()
 
 	uiServer := web.newUIServer(invPath, tracker, driftTracker, wgStats, hubWG, hubWGCache, repMgr)
+	controlMgr := control.NewManager(filepath.Join(filepath.Dir(invPath), "control.json"), uiServer, log.Printf)
+	uiServer.Control = controlMgr
 
 	var httpServer *http.Server
 	if web.Addr != "" {
@@ -145,12 +208,14 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	}
 	hostname, _ := os.Hostname()
 	wgErrLogged := false
+	certCache := newCertStatusCache(time.Minute)
 	snapshot := func() reporter.Report {
 		in := reporter.Input{
 			Now:          time.Now(),
 			Started:      started,
 			SyncInterval: syncInterval,
 			FallbackID:   hostname,
+			Host:         hostStats.Sample(),
 		}
 		inv, err := site.Load(invPath)
 		if err != nil {
@@ -160,7 +225,7 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 		in.Status = tracker.All()
 		in.Drift = driftTracker.Get()
 		in.Capabilities = uiServer.ControlCapabilities()
-		in.CertStatus = certStatuses(ctx, inv, uiServer.PinCert)
+		in.CertStatus = certCache.get(ctx, inv, uiServer.PinCert)
 		if sampler != nil {
 			stats, rates, err := sampler.Sample(ctx)
 			if err != nil {
@@ -179,18 +244,9 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	}
 	repMgr.Start(ctx, snapshot)
 
-	controlCfg, controlSet, err := control.ConfigFromEnv(repMgr.Status().Endpoint, repMgr.Status().CAFile)
-	if err != nil {
-		return err
-	}
-	if controlSet {
-		ctrl, err := control.New(controlCfg, uiServer, log.Printf)
-		if err != nil {
-			return err
-		}
-		log.Printf("sdwand: control loop polling %s every %s", controlCfg.Endpoint, controlCfg.Interval)
-		go ctrl.Run(ctx)
-	}
+	// A control configuration error turns the control loop off and is shown
+	// on the settings page; it must not stop route sync or the web UI.
+	_ = controlMgr.Start(ctx, repMgr.Status())
 
 	ticker := time.NewTicker(syncInterval)
 	defer ticker.Stop()
@@ -244,5 +300,39 @@ func certStatuses(ctx context.Context, inv *site.Inventory, fetch func(context.C
 			out[st.ID] = "changed"
 		}
 	}
+	return out
+}
+
+type certStatusCache struct {
+	mu     sync.Mutex
+	ttl    time.Duration
+	at     time.Time
+	status map[string]string
+}
+
+func newCertStatusCache(ttl time.Duration) *certStatusCache {
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	return &certStatusCache{ttl: ttl}
+}
+
+func (c *certStatusCache) get(ctx context.Context, inv *site.Inventory, fetch func(context.Context, string) (string, error)) map[string]string {
+	c.mu.Lock()
+	if c.status != nil && time.Since(c.at) < c.ttl {
+		out := make(map[string]string, len(c.status))
+		for k, v := range c.status {
+			out[k] = v
+		}
+		c.mu.Unlock()
+		return out
+	}
+	c.mu.Unlock()
+
+	out := certStatuses(ctx, inv, fetch)
+	c.mu.Lock()
+	c.at = time.Now()
+	c.status = out
+	c.mu.Unlock()
 	return out
 }

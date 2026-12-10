@@ -15,6 +15,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
@@ -45,7 +47,6 @@ var templateFS embed.FS
 var (
 	dashboardTmpl = parsePage("dashboard.html")
 	newSiteTmpl   = parsePage("new_site.html")
-	editSiteTmpl  = parsePage("edit_site.html")
 	wgconfTmpl    = parsePage("wgconf.html")
 	settingsTmpl  = parsePage("settings.html")
 	topologyTmpl  = parsePage("topology.html")
@@ -68,6 +69,18 @@ type Reporter interface {
 	Status() reporter.Status
 	Update(reporter.Config) error
 	Disable() error
+	// ReportNow posts one report immediately; it backs the
+	// orchestrator.retry control action.
+	ReportNow()
+}
+
+// ControlLoop is the settings page's handle on the control loop. The
+// production implementation is *control.Manager. Reconfigure is called after
+// every reporter or control key change, so the loop follows the settings
+// without a restart.
+type ControlLoop interface {
+	Reconfigure(reporter.Status) error
+	Status() control.LoopStatus
 }
 
 // Server holds everything the handlers need. InvPath is re-read on every
@@ -83,7 +96,8 @@ type Server struct {
 	// treats that the same as "never checked yet".
 	EndpointDrift *endpointwatch.Tracker
 	// WGStatsRunner is nil unless live tunnel stats are wanted (and, in
-	// practice, unless this process is running on the hub box itself, // see internal/wgstats). WGInterface defaults to "wg0" when empty, and
+	// practice, unless this process is running on the hub box itself:
+	// see internal/wgstats). WGInterface defaults to "wg0" when empty, and
 	// WGStatsInterval (the spacing between the two counter readings a
 	// throughput rate is derived from) defaults to
 	// wgstats.DefaultRateInterval when zero. The Sampler built from these
@@ -115,6 +129,13 @@ type Server struct {
 	// Reporter, when non-nil, lets /settings configure the orchestrator
 	// reporter. Nil in tests and in builds that do not wire it.
 	Reporter Reporter
+	// ControlKeyPath is control.json. Empty disables the control key form.
+	ControlKeyPath string
+	// Control is the running control loop, or nil when there is none (tests,
+	// CLI-only use).
+	Control ControlLoop
+	// ControlKeyEnvSet is true when DIY_ORCHESTRATOR_CONTROL_KEY wins.
+	ControlKeyEnvSet bool
 }
 
 // syncAllSpokes reconciles routes and firewall policies for every non-hub
@@ -136,7 +157,8 @@ func (s *Server) syncAllSpokes(ctx context.Context, inv *site.Inventory) {
 // present, a no-op otherwise (mesh topology, no hub yet, or
 // -manage-hub-wg simply not enabled on this process). Errors are logged,
 // not returned: a stale wg0 is worth surfacing in the log, but must
-// never turn "the site was saved" into an HTTP error for the operator, // the inventory write already succeeded and is the source of truth
+// never turn "the site was saved" into an HTTP error for the operator:
+// the inventory write already succeeded and is the source of truth
 // either way.
 func (s *Server) reapplyHubWG(ctx context.Context, inv *site.Inventory) {
 	if s.HubWGApplier == nil || inv.Topology != site.TopologyHubSpoke {
@@ -200,8 +222,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /sites/{id}/delete", s.handleDeleteConfirmForm)
 	mux.HandleFunc("POST /sites/{id}/delete", s.handleDeleteSite)
 	mux.HandleFunc("GET /settings", s.handleSettingsForm)
-	mux.HandleFunc("POST /settings", s.handleUpdateSettings)
 	mux.HandleFunc("POST /settings/reporter", s.handleUpdateReporter)
+	mux.HandleFunc("POST /settings/reporter/retry", s.handleRetryReporter)
+	mux.HandleFunc("POST /settings/control", s.handleUpdateControlKey)
 	mux.HandleFunc("POST /theme", s.handleSetTheme)
 	mux.HandleFunc("GET /topology", s.handleTopology)
 	mux.HandleFunc("GET /export", s.handleExport)
@@ -631,25 +654,52 @@ func redirectTarget(r *http.Request) string {
 	return u.RequestURI()
 }
 
+// handleEditSiteForm preserves links to the old standalone edit page by
+// sending them to the site detail page, which now carries the edit form.
 func (s *Server) handleEditSiteForm(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	inv, err := site.Load(s.InvPath)
+	http.Redirect(w, r, "/sites/"+r.PathValue("id")+"/wgconf", http.StatusFound)
+}
+
+// validateAdvertisedEndpoint checks the hub's public host:port before it is
+// stored. An empty value is allowed (it clears the endpoint); wgconf will
+// then report that spokes cannot be generated until it is set again.
+func validateAdvertisedEndpoint(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	host, portStr, err := net.SplitHostPort(raw)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return fmt.Errorf("advertised endpoint must be host:port: %v", err)
 	}
-	target := inv.Find(id)
-	if target == nil {
-		http.NotFound(w, r)
-		return
+	if strings.TrimSpace(host) == "" {
+		return fmt.Errorf("advertised endpoint must include a host")
 	}
-	s.render(w, r, editSiteTmpl, map[string]any{
-		"Title": "edit site", "SiteID": id, "SiteName": displayName(*target), "LANSubnets": target.LANSubnets,
-		"ConsoleCertURL": target.ConsoleCertURL,
-		"Kind":           string(siteKind(*target)),
-		"LANAddress":     fritzboxLANAddress(*target),
-		"Exposure":       exposureViewFor(inv, id, target.LANSubnets, target.Exposure),
-	})
+	if net.ParseIP(host) == nil {
+		name := strings.TrimSuffix(host, ".")
+		if name == "" || len(name) > 253 || strings.ContainsAny(name, " \t\r\n/\\@") {
+			return fmt.Errorf("advertised endpoint host is not valid")
+		}
+		for _, label := range strings.Split(name, ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return fmt.Errorf("advertised endpoint host is not valid")
+			}
+			for _, r := range label {
+				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-') {
+					return fmt.Errorf("advertised endpoint host is not valid")
+				}
+			}
+		}
+	}
+	for _, r := range portStr {
+		if r < '0' || r > '9' {
+			return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
+		}
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
+	}
+	return nil
 }
 
 // handleUpdateSite saves a site's edited LAN subnets and exposure policy,
@@ -671,17 +721,25 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var siteName string
 	certURL := r.FormValue("consoleCertURL")
 	lanAddress := r.FormValue("lanAddress")
+	endpoint := strings.TrimSpace(r.FormValue("endpoint"))
 	inv, err := site.Update(s.InvPath, func(inv *site.Inventory) error {
 		target := inv.Find(id)
 		if target == nil {
 			return errSiteNotFound
 		}
-		siteName = displayName(*target)
 		if err := inv.SetLANSubnets(id, subnets); err != nil {
 			return err
+		}
+		// Only the hub advertises an endpoint. It is baked into every spoke's
+		// imported config, so changing it needs a manual re-import per spoke;
+		// the form says so.
+		if target.Role == site.RoleHub && r.Form.Has("endpoint") {
+			if err := validateAdvertisedEndpoint(endpoint); err != nil {
+				return err
+			}
+			target.WireGuard.AdvertisedEndpoint = endpoint
 		}
 		if target.IsFritzbox() && r.Form.Has("lanAddress") {
 			if err := inv.SetFritzboxLANAddress(id, lanAddress); err != nil {
@@ -709,25 +767,35 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		if vi == nil {
 			vi, _ = site.Load(s.InvPath)
 		}
-		kind := site.KindUniFi
-		if t := vi.Find(id); t != nil {
-			kind = siteKind(*t)
+		var target *site.Site
+		if vi != nil {
+			target = vi.Find(id)
 		}
-		s.render(w, r, editSiteTmpl, map[string]any{
-			"Title": "edit site", "SiteID": id, "SiteName": siteName,
-			"LANSubnets": subnets, "Error": err.Error(),
-			"ConsoleCertURL": certURL,
-			"Kind":           string(kind),
-			"LANAddress":     lanAddress,
-			"Exposure":       exposureViewFor(vi, id, subnets, exposureFromRequest(vi, r)),
-		})
+		if target == nil {
+			http.NotFound(w, r)
+			return
+		}
+		// Re-render the detail page with the submitted values so a rejected
+		// edit keeps what the operator typed, not the saved inventory.
+		data := s.siteDetailData(r, vi, target)
+		data["LANSubnets"] = subnets
+		data["ConsoleCertURL"] = certURL
+		data["LANAddress"] = lanAddress
+		data["AdvertisedEndpoint"] = endpoint
+		data["Exposure"] = exposureViewFor(vi, id, subnets, exposureFromRequest(vi, r))
+		data["FormError"] = err.Error()
+		s.render(w, r, wgconfTmpl, data)
 		return
 	}
 
 	s.syncAllSpokes(r.Context(), inv)
 	s.reapplyHubWG(r.Context(), inv)
 
-	http.Redirect(w, r, "/sites/"+id+"/wgconf", http.StatusFound)
+	dest := "/sites/" + id + "/wgconf"
+	if len(inv.Warnings) > 0 {
+		dest += "?notice=" + url.QueryEscape(strings.Join(inv.Warnings, "; "))
+	}
+	http.Redirect(w, r, dest, http.StatusFound)
 }
 
 // deleteConfirmWord is what the operator must type (exactly) on the delete
@@ -813,42 +881,40 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 	// A FRITZ!Box has no console to clean up on, its config is a manual
 	// import and its routes/firewall live in the AVM UI, not something this
 	// sdwand ever pushed.
+	//
+	// The inventory is already committed, so cleanup must not be cancelled
+	// by a client disconnect: there is no future sync that could rediscover
+	// the removed site.
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
 	if removed.IsUniFi() {
-		if err := routesync.Cleanup(r.Context(), s.ClientFactory, removed); err != nil {
+		if err := routesync.Cleanup(cleanupCtx, s.ClientFactory, removed); err != nil {
 			log.Printf("webui: cleaning up routes for deleted site %q: %v", id, err)
 		}
-		if err := firewallsync.Cleanup(r.Context(), s.FirewallClientFactory, removed); err != nil {
+		if err := firewallsync.Cleanup(cleanupCtx, s.FirewallClientFactory, removed); err != nil {
 			log.Printf("webui: cleaning up firewall policies for deleted site %q: %v", id, err)
 		}
 	}
 
-	s.syncAllSpokes(r.Context(), inv)
-	s.reapplyHubWG(r.Context(), inv)
+	s.syncAllSpokes(cleanupCtx, inv)
+	s.reapplyHubWG(cleanupCtx, inv)
 
 	http.Redirect(w, r, "/sites", http.StatusFound)
 }
 
-func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	target := inv.Find(id)
-	if target == nil {
-		http.NotFound(w, r)
-		return
-	}
-
+// siteDetailData builds the single site page: its current state, the edit
+// form for its network and reachability policy, its route policy and the
+// WireGuard config. handleUpdateSite reuses it to re-render after a rejected
+// edit.
+func (s *Server) siteDetailData(r *http.Request, inv *site.Inventory, target *site.Site) map[string]any {
+	id := target.ID
 	statusRecord, known := s.Status.Get(id)
 	overlayCIDR := inv.OverlayCIDR
 	if overlayCIDR == "" {
 		overlayCIDR = site.DefaultOverlayCIDR
 	}
 	data := map[string]any{
-		"Title":              "wg config",
+		"Title":              "site",
 		"SiteID":             id,
 		"SiteName":           displayName(*target),
 		"Role":               target.Role,
@@ -856,13 +922,15 @@ func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
 		"ConsoleAddr":        target.ConsoleAddr,
 		"FritzboxLANAddress": fritzboxLANAddress(*target),
 		"LANSubnets":         target.LANSubnets,
+		"LANAddress":         fritzboxLANAddress(*target),
+		"ConsoleCertURL":     target.ConsoleCertURL,
+		"AdvertisedEndpoint": target.WireGuard.AdvertisedEndpoint,
+		"ListenPort":         target.WireGuard.ListenPort,
 		"OverlayCIDR":        overlayCIDR,
 		"PinnedCert":         target.ConsoleCertFingerprint,
 		"CertURL":            target.ConsoleCertURL,
 		"Status":             toStatusView(statusRecord, known),
-	}
-	if e := r.URL.Query().Get("cert_error"); e != "" {
-		data["CertError"] = e
+		"Exposure":           exposureViewFor(inv, id, target.LANSubnets, target.Exposure),
 	}
 
 	// Reachable subnets and the config itself can fail independently (e.g.
@@ -877,7 +945,7 @@ func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
 
 	text, genErr := generateSiteConfig(inv, *target)
 	if genErr != nil {
-		data["Error"] = genErr.Error()
+		data["ConfigError"] = genErr.Error()
 	} else {
 		data["Config"] = text
 	}
@@ -888,6 +956,28 @@ func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
 		data["Live"] = live
 	}
 
+	return data
+}
+
+func (s *Server) handleWGConf(w http.ResponseWriter, r *http.Request) {
+	inv, err := site.Load(s.InvPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	target := inv.Find(r.PathValue("id"))
+	if target == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	data := s.siteDetailData(r, inv, target)
+	if e := r.URL.Query().Get("cert_error"); e != "" {
+		data["CertError"] = e
+	}
+	if notice := r.URL.Query().Get("notice"); notice != "" {
+		data["Notice"] = notice
+	}
 	s.render(w, r, wgconfTmpl, data)
 }
 
@@ -1268,23 +1358,56 @@ func fritzboxLANAddress(s site.Site) string {
 }
 
 func (s *Server) handleSettingsForm(w http.ResponseWriter, r *http.Request) {
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.renderSettings(w, r, inv.Topology, "", s.reporterView(""))
+	s.renderSettings(w, r, s.reporterView(""))
 }
 
-func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, topology site.Topology, topologyErr string, rep *reporterView) {
-	data := map[string]any{"Title": "settings", "Topology": topology}
-	if topologyErr != "" {
-		data["Error"] = topologyErr
-	}
+func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, rep *reporterView) {
+	s.renderSettingsWithControlError(w, r, rep, "")
+}
+
+func (s *Server) renderSettingsWithControlError(w http.ResponseWriter, r *http.Request, rep *reporterView, controlErr string) {
+	data := map[string]any{"Title": "settings"}
 	if rep != nil {
 		data["Reporter"] = rep
 	}
+	set, loadErr := s.controlKeySet()
+	if controlErr == "" {
+		controlErr = loadErr
+	}
+	data["ControlKeySet"] = set
+	data["ControlKeyManagedByEnv"] = s.ControlKeyEnvSet
+	if s.Control != nil {
+		loop := s.Control.Status()
+		data["ControlLoop"] = loop
+		if controlErr == "" {
+			controlErr = loop.Error
+		}
+	}
+	if controlErr != "" {
+		data["ControlKeyError"] = controlErr
+	}
 	s.render(w, r, settingsTmpl, data)
+}
+
+// reconfigureControl re-derives the control loop after a reporter or key
+// change. Its error is not returned: the change itself succeeded, and the
+// settings page shows the loop's error from Control.Status.
+func (s *Server) reconfigureControl() {
+	if s.Control == nil || s.Reporter == nil {
+		return
+	}
+	_ = s.Control.Reconfigure(s.Reporter.Status())
+}
+
+func (s *Server) controlKeySet() (bool, string) {
+	if s.ControlKeyPath == "" {
+		return false, ""
+	}
+	key, err := control.LoadKeyFile(s.ControlKeyPath)
+	if err != nil {
+		return false, err.Error()
+	}
+	return key != "", ""
 }
 
 // reporterView is the settings page's read model. It never carries the key,
@@ -1298,6 +1421,9 @@ type reporterView struct {
 	KeySet          bool
 	ReadOnly        bool
 	Error           string
+	LastError       string
+	// HTTPPolicy is "never", "private" or "any".
+	HTTPPolicy string
 }
 
 func (s *Server) reporterView(errMsg string) *reporterView {
@@ -1318,6 +1444,8 @@ func (s *Server) reporterView(errMsg string) *reporterView {
 		KeySet:          st.KeySet,
 		ReadOnly:        st.ReadOnly,
 		Error:           st.Error,
+		LastError:       st.LastError,
+		HTTPPolicy:      st.HTTPPolicy.String(),
 	}
 	if errMsg != "" {
 		view.Error = errMsg
@@ -1325,44 +1453,19 @@ func (s *Server) reporterView(errMsg string) *reporterView {
 	return view
 }
 
-func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+// handleRetryReporter posts one report immediately. It backs the Retry now
+// button on the settings page and is harmless when no loop is running.
+func (s *Server) handleRetryReporter(w http.ResponseWriter, r *http.Request) {
+	if s.Reporter == nil {
+		http.Error(w, "orchestrator reporter is not available in this configuration", http.StatusServiceUnavailable)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	topology := site.Topology(r.FormValue("topology"))
-	if topology != site.TopologyMesh && topology != site.TopologyHubSpoke {
-		s.renderSettings(w, r, inv.Topology,
-			fmt.Sprintf("unknown topology %q", topology), s.reporterView(""))
-		return
-	}
-	// Mesh is modeled but not implemented (no WireGuard config generation
-	// for it, see wgconf's package doc). Reject it loudly rather than
-	// letting an operator select a topology that can't actually come up,
-	// which is exactly the footgun the old mesh default created. Kept as
-	// a handler-level gate rather than deleting the mesh constant so a
-	// future implementation only has to flip Topology.Implemented.
-	if !topology.Implemented() {
-		s.renderSettings(w, r, inv.Topology,
-			fmt.Sprintf("topology %q isn't implemented yet, only hub-and-spoke can generate WireGuard configs; mesh is not selectable", topology),
-			s.reporterView(""))
-		return
-	}
-
-	if _, err := site.Update(s.InvPath, func(inv *site.Inventory) error {
-		inv.Topology = topology
-		return nil
-	}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	s.Reporter.ReportNow()
+	http.Redirect(w, r, "/settings", http.StatusFound)
 }
 
 // handleUpdateReporter saves the orchestrator reporter configuration. The
@@ -1377,17 +1480,13 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	inv, err := site.Load(s.InvPath)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
 
 	if r.FormValue("enabled") == "" {
 		if err := s.Reporter.Disable(); err != nil {
-			s.renderSettings(w, r, inv.Topology, "", s.reporterView(err.Error()))
+			s.renderSettings(w, r, s.reporterView(err.Error()))
 			return
 		}
+		s.reconfigureControl()
 		http.Redirect(w, r, "/settings", http.StatusFound)
 		return
 	}
@@ -1400,27 +1499,73 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 			view.Enabled = true
 			view.Endpoint = strings.TrimSpace(r.FormValue("endpoint"))
 			view.CAFile = strings.TrimSpace(r.FormValue("caFile"))
-			s.renderSettings(w, r, inv.Topology, "", view)
+			s.renderSettings(w, r, view)
 			return
 		}
 		interval = n
 	}
 
+	policy, policyErr := reporter.ParseHTTPPolicy(r.FormValue("allowHTTP"))
 	cfg := reporter.Config{
-		Endpoint: strings.TrimSpace(r.FormValue("endpoint")),
-		Key:      strings.TrimSpace(r.FormValue("key")),
-		Interval: time.Duration(interval) * time.Second,
-		CAFile:   strings.TrimSpace(r.FormValue("caFile")),
+		Endpoint:   strings.TrimSpace(r.FormValue("endpoint")),
+		Key:        strings.TrimSpace(r.FormValue("key")),
+		Interval:   time.Duration(interval) * time.Second,
+		CAFile:     strings.TrimSpace(r.FormValue("caFile")),
+		HTTPPolicy: policy,
 	}
-	if err := s.Reporter.Update(cfg); err != nil {
+	err := policyErr
+	if err == nil {
+		err = s.Reporter.Update(cfg)
+	}
+	if err != nil {
 		view := s.reporterView(err.Error())
 		view.Enabled = true
 		view.Endpoint = cfg.Endpoint
 		view.IntervalSeconds = interval
 		view.CAFile = cfg.CAFile
-		s.renderSettings(w, r, inv.Topology, "", view)
+		view.HTTPPolicy = policy.String()
+		s.renderSettings(w, r, view)
 		return
 	}
+	s.reconfigureControl()
+	http.Redirect(w, r, "/settings", http.StatusFound)
+}
+
+// handleUpdateControlKey stores or clears the orchestrator control key and
+// reconfigures the running control loop, so the change applies at once.
+func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) {
+	if s.ControlKeyEnvSet {
+		s.renderSettingsWithControlError(w, r, s.reporterView(""),
+			"The control key is configured by DIY_ORCHESTRATOR_CONTROL_KEY.")
+		return
+	}
+	if s.ControlKeyPath == "" {
+		http.Error(w, "control key storage is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	var opErr error
+	if r.FormValue("clear") != "" {
+		opErr = control.ClearKeyFile(s.ControlKeyPath)
+	} else if key := strings.TrimSpace(r.FormValue("controlKey")); key != "" {
+		if s.Reporter == nil || strings.TrimSpace(s.Reporter.Status().Endpoint) == "" {
+			opErr = errors.New("set and save the report endpoint before adding a control key")
+		} else if err := control.CheckKey(s.Reporter.Status(), key); err != nil {
+			// Refuse a key the loop could not use, rather than storing it
+			// and failing later.
+			opErr = err
+		} else {
+			opErr = control.SaveKeyFile(s.ControlKeyPath, key)
+		}
+	}
+	if opErr != nil {
+		s.renderSettingsWithControlError(w, r, s.reporterView(""), opErr.Error())
+		return
+	}
+	s.reconfigureControl()
 	http.Redirect(w, r, "/settings", http.StatusFound)
 }
 
@@ -1680,6 +1825,10 @@ type topologyView struct {
 	Topology    site.Topology
 	Unsupported bool // true when Topology isn't hub-and-spoke, star view only makes sense there
 	HasHub      bool
+	// SpokeCount and the status counts are used by the overview KPI strip.
+	SpokeCount     int
+	HealthyCount   int
+	AttentionCount int
 	// MinX/MinY/Width/Height are the SVG viewBox, cropped to the drawn
 	// content (nodes + captions) so the map fills its box instead of leaving
 	// the empty corners of a padded square.
@@ -1720,13 +1869,13 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	view := topologyView{Topology: inv.Topology}
 	if inv.Topology != site.TopologyHubSpoke {
 		view.Unsupported = true
-		s.render(w, r, topologyTmpl, map[string]any{"Title": "topology", "View": view, "ThroughputPollMillis": throughputPollMillis})
+		s.render(w, r, topologyTmpl, map[string]any{"Title": "overview", "View": view, "ThroughputPollMillis": throughputPollMillis})
 		return
 	}
 
 	hub := inv.Hub()
 	if hub == nil {
-		s.render(w, r, topologyTmpl, map[string]any{"Title": "topology", "View": view, "ThroughputPollMillis": throughputPollMillis})
+		s.render(w, r, topologyTmpl, map[string]any{"Title": "overview", "View": view, "ThroughputPollMillis": throughputPollMillis})
 		return
 	}
 	view.HasHub = true
@@ -1737,6 +1886,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 			spokes = append(spokes, st)
 		}
 	}
+	view.SpokeCount = len(spokes)
 
 	// One sample covers both the per-spoke node captions and the hub-wide
 	// total. Best-effort and non-fatal: a stats failure shouldn't take down
@@ -1809,8 +1959,10 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		if known {
 			if statusRecord.OK {
 				class = "ok"
+				view.HealthyCount++
 			} else {
 				class = "fail"
+				view.AttentionCount++
 			}
 		}
 
@@ -1849,7 +2001,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	view.Width = (box.maxX - box.minX) + 2*mapPad
 	view.Height = (box.maxY - box.minY) + 2*mapPad
 
-	s.render(w, r, topologyTmpl, map[string]any{"Title": "topology", "View": view, "ThroughputPollMillis": throughputPollMillis})
+	s.render(w, r, topologyTmpl, map[string]any{"Title": "overview", "View": view, "ThroughputPollMillis": throughputPollMillis})
 }
 
 func displayName(s site.Site) string {

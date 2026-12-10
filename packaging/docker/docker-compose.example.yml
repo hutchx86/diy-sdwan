@@ -5,6 +5,13 @@ services:
       context: ../..
       dockerfile: packaging/docker/Dockerfile
     restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
     volumes:
       # Mount the directory, not just sites.json: the inventory uses
       # temp-file-plus-rename writes and a .lock sidecar, and the directory
@@ -28,8 +35,6 @@ services:
     #   # - "-auth-mode=password"
     #   # - "-password-file=/etc/sdwand/passwd.json"
     #   - "-session-key=CHANGEME_32_BYTES_HEX_MIN"
-    # ports:
-    #   - "8080:8080"
     #
     # Hub mode (local WireGuard interface) needs root because wg-quick
     # requires uid 0, plus the capabilities and device below.
@@ -40,5 +45,9 @@ services:
     #   - /dev/net/tun
     # sysctls:
     #   - net.ipv4.ip_forward=1
+    #
+    # Web UI and hub ports share one commented block, so enabling both
+    # sections cannot produce a duplicate YAML key.
     # ports:
+    #   - "8080:8080"
     #   - "51820:51820/udp"

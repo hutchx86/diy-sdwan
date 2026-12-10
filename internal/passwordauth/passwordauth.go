@@ -2,15 +2,18 @@
 // not want to run an OIDC provider: one local username and password, checked
 // with bcrypt and stored in a JSON file.
 //
-// There is no lockout or rate limiting on failed attempts, so it is meant
-// for a single-admin tool behind -trusted-proxy-addr and/or a firewall, not
-// for direct exposure to the internet.
+// Failed attempts are rate limited per client address (see failureLimiter),
+// but it is still meant for a single-admin tool behind -trusted-proxy-addr
+// and/or a firewall, not for direct exposure to the internet.
 package passwordauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,16 +35,22 @@ type Credentials struct {
 
 // LoadCredentials reads and parses the credentials file at path.
 func LoadCredentials(path string) (Credentials, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("passwordauth: reading %s: %w", path, err)
 	}
-	info, err := os.Stat(path)
+	defer file.Close()
+	// Check the mode on the opened file, so it is the file that is read.
+	info, err := file.Stat()
 	if err != nil {
 		return Credentials{}, fmt.Errorf("passwordauth: stat %s: %w", path, err)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return Credentials{}, fmt.Errorf("passwordauth: %s must not be readable by group or others (mode %04o)", path, info.Mode().Perm())
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil {
+		return Credentials{}, fmt.Errorf("passwordauth: reading %s: %w", path, err)
 	}
 	var c Credentials
 	if err := json.Unmarshal(data, &c); err != nil {
@@ -52,6 +61,17 @@ func LoadCredentials(path string) (Credentials, error) {
 	}
 	return c, nil
 }
+
+// version identifies the credential that issued a session. A password change
+// writes a new bcrypt hash, so old cookies stop matching on the next request.
+func (c Credentials) version() string {
+	sum := sha256.Sum256([]byte(c.Username + "\x00" + c.PasswordHash))
+	return hex.EncodeToString(sum[:])
+}
+
+// SessionVersion returns the version a session issued under these
+// credentials must carry. It is exported for the web-handler test fixtures.
+func (c Credentials) SessionVersion() string { return c.version() }
 
 // SetPassword bcrypt-hashes password and writes {username, passwordHash}
 // to path, replacing whatever was there (single user, so "set" is also
@@ -121,7 +141,8 @@ type Config struct {
 
 // Authenticator is a local username/password login backend.
 type Authenticator struct {
-	cfg Config
+	cfg     Config
+	limiter *failureLimiter
 }
 
 // New validates cfg. It does not require the credentials file to exist
@@ -137,17 +158,24 @@ func New(cfg Config) (*Authenticator, error) {
 	if cfg.CookieName == "" {
 		cfg.CookieName = websession.DefaultCookieName
 	}
-	return &Authenticator{cfg: cfg}, nil
+	return &Authenticator{cfg: cfg, limiter: newFailureLimiter()}, nil
 }
 
 // LoginFormHandler renders the username/password form. A "?err=1" query
 // param (set by LoginHandler's redirect on failure) shows an inline error
 // without leaking whether it was the username or the password that was
-// wrong.
+// wrong; "?err=limit" says the client has hit the failed-attempt limit.
 func (a *Authenticator) LoginFormHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write([]byte(loginPage(r.URL.Query().Get("err") == "1")))
+	msg := ""
+	switch r.URL.Query().Get("err") {
+	case "1":
+		msg = msgBadCredentials
+	case "limit":
+		msg = msgTooManyAttempts
+	}
+	w.Write([]byte(loginPage(msg)))
 }
 
 // LoginHandler checks the submitted username/password against the
@@ -158,6 +186,12 @@ func (a *Authenticator) LoginFormHandler(w http.ResponseWriter, r *http.Request)
 // by timing from a wrong password for the right one.
 func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	client := clientKey(r)
+	// Checked before bcrypt, so a blocked client costs no hashing work.
+	if !a.limiter.allowed(client) {
+		http.Redirect(w, r, "/auth/login?err=limit", http.StatusFound)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
@@ -171,6 +205,7 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		// CompareHashAndPassword against a fixed dummy hash so this path
 		// costs the same as a real mismatch, not an early return.
 		bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
+		a.limiter.fail(client)
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
 	}
@@ -181,16 +216,19 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	// timing difference tells an attacker the username exists.
 	pwErr := bcrypt.CompareHashAndPassword([]byte(creds.PasswordHash), []byte(password))
 	if username != creds.Username || pwErr != nil {
+		a.limiter.fail(client)
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
 	}
+
+	a.limiter.succeed(client)
 
 	csrf, err := websession.NewCSRFToken()
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	session := websession.Session{Subject: username, CSRF: csrf, Expiry: time.Now().Add(24 * time.Hour)}
+	session := websession.Session{Subject: username, CSRF: csrf, Expiry: time.Now().Add(24 * time.Hour), Version: creds.version()}
 	cookieValue, err := websession.Sign(a.cfg.SessionKey, session)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -208,9 +246,12 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// LogoutHandler clears the local session cookie.
+// LogoutHandler revokes the session and clears its cookie.
 func (a *Authenticator) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s, ok := websession.SessionFromContext(r.Context()); ok {
+		websession.Revoke(s)
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     a.cfg.CookieName,
 		Path:     "/",
@@ -235,6 +276,11 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		}
 		session, err := websession.Parse(a.cfg.SessionKey, cookie.Value)
 		if err != nil {
+			websession.Deny(w, r)
+			return
+		}
+		creds, err := LoadCredentials(a.cfg.CredentialsPath)
+		if err != nil || session.Version != creds.version() {
 			websession.Deny(w, r)
 			return
 		}

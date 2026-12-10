@@ -11,3 +11,17 @@
 # UI-managed reporter configuration contains the report key
 /reporter.json
 /.reporter-*.json.tmp
+/reporter-outage.json
+/.reporter-outage-*.tmp
+
+# UI-managed control key (see packaging/control.example.json)
+/control.json
+/.control-*
+
+# runtime inventory, password and backup files contain console and WireGuard secrets
+/sites.json
+/sites-*.json
+/passwd.json
+/control-history.json
+/.sites.json.*.tmp
+/.passwd-*.json.tmp

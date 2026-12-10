@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,10 @@ type Session struct {
 	Email   string    `json:"email"`
 	CSRF    string    `json:"csrf"`
 	Expiry  time.Time `json:"exp"`
+	// Version identifies the credential/authorization state that issued the
+	// session. A password change or allowlist change makes old cookies fail
+	// without logging every other backend out.
+	Version string `json:"ver,omitempty"`
 }
 
 // DefaultCookieName is host-only, Secure and Path=/, as the __Host-
@@ -82,7 +87,45 @@ func Parse(key []byte, cookieValue string) (Session, error) {
 	if s.Subject == "" || s.CSRF == "" || time.Now().After(s.Expiry) {
 		return Session{}, ErrInvalidSession
 	}
+	if isRevoked(s.CSRF) {
+		return Session{}, ErrInvalidSession
+	}
 	return s, nil
+}
+
+// revoked remembers logged-out sessions until they expire, keyed by their
+// CSRF token (random and unique per session), so a copied cookie stops
+// working at logout instead of at expiry. It lives in memory: a daemon
+// restart forgets it. Changing the session key ends every session.
+var revoked = struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+}{m: make(map[string]time.Time)}
+
+// Revoke makes Parse reject s from now until it expires. Expired entries
+// are pruned here, so the list only holds sessions that could still be used.
+func Revoke(s Session) {
+	if s.CSRF == "" {
+		return
+	}
+	now := time.Now()
+	revoked.mu.Lock()
+	defer revoked.mu.Unlock()
+	for k, exp := range revoked.m {
+		if now.After(exp) {
+			delete(revoked.m, k)
+		}
+	}
+	if now.Before(s.Expiry) {
+		revoked.m[s.CSRF] = s.Expiry
+	}
+}
+
+func isRevoked(csrf string) bool {
+	revoked.mu.Lock()
+	defer revoked.mu.Unlock()
+	_, ok := revoked.m[csrf]
+	return ok
 }
 
 // NewCSRFToken returns a fresh random token for a session.
@@ -95,20 +138,32 @@ func NewCSRFToken() (string, error) {
 }
 
 // ValidateCSRF reports whether r carries s's CSRF token. Safe methods pass
-// without a token. The token may arrive in the X-CSRF-Token header, the
-// csrf_token query parameter, or a urlencoded form field. Multipart
-// requests must use the header or query so this check does not read the
-// body before the handler's size limit applies.
+// without a token. The token may arrive in the X-CSRF-Token header or a
+// urlencoded form field. Multipart requests may also use the csrf_token
+// query parameter, so this check does not read the body before the
+// handler's size limit applies. Other requests may not: a token in a URL
+// can end up in proxy and access logs.
 func ValidateCSRF(r *http.Request, s Session) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
 		return true
 	}
+	multipart := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data")
 	token := r.Header.Get("X-CSRF-Token")
-	if token == "" {
+	if token == "" && multipart {
+		// The import form carries the token as a hidden multipart field.
+		// Query tokens are still accepted for older clients, but they end
+		// up in proxy logs, so new forms must not use them.
 		token = r.URL.Query().Get("csrf_token")
+		if token == "" {
+			// Parse the form early so the hidden field is visible. The
+			// import handler caps the upload; this only parses the parts.
+			if err := r.ParseMultipartForm(8 << 20); err == nil {
+				token = r.FormValue("csrf_token")
+			}
+		}
 	}
-	if token == "" && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+	if token == "" && !multipart {
 		if err := r.ParseForm(); err == nil {
 			token = r.PostFormValue("csrf_token")
 		}

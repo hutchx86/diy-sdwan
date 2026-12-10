@@ -97,7 +97,8 @@ func (a Applier) Apply(ctx context.Context, configText string) error {
 }
 
 // reconcileRoutes brings the system routing table for a.Iface in line
-// with configText's AllowedIPs (the union across every [Peer] block, // what wg-quick itself would install), adding what's missing and
+// with configText's AllowedIPs (the union across every [Peer] block:
+// what wg-quick itself would install), adding what's missing and
 // removing what's no longer wanted. Never removes the interface's own
 // address (parsed from configText's "Address = " line) even though it
 // never appears in any peer's AllowedIPs, that route belongs to the
@@ -212,7 +213,8 @@ const DefaultForwardingDropIn = "/etc/sysctl.d/99-sdwand-forwarding.conf"
 // takes effect immediately) and persistently (a sysctl.d drop-in at
 // dropInPath, pass DefaultForwardingDropIn in production, so it
 // survives a reboot without this ever needing to run again). Without
-// this the hub's kernel won't relay traffic between spokes at all, // packets would arrive on wg0 addressed to another peer and just be
+// this the hub's kernel won't relay traffic between spokes at all:
+// packets would arrive on wg0 addressed to another peer and just be
 // dropped, no NAT needed on top since every address in play (overlay IPs
 // and every site's LAN) is unique and globally routable within the
 // overlay by construction (site.SubnetConflicts is what keeps it that

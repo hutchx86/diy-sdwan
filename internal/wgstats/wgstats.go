@@ -29,7 +29,8 @@ type PeerStats struct {
 }
 
 // InterfaceStats is one local WireGuard interface's current state. The
-// interface's own private key is deliberately not part of this struct, // wgstats has no business surfacing it anywhere (matches how site.Site's
+// interface's own private key is deliberately not part of this struct:
+// wgstats has no business surfacing it anywhere (matches how site.Site's
 // PrivateKey/APIKey are treated: never logged, never displayed).
 type InterfaceStats struct {
 	Interface  string

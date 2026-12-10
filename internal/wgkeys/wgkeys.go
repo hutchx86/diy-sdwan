@@ -45,3 +45,17 @@ func (k KeyPair) PrivateBase64() string {
 func (k KeyPair) PublicBase64() string {
 	return base64.StdEncoding.EncodeToString(k.Public[:])
 }
+
+// PublicFromPrivate derives the WireGuard public key from a base64 private
+// key. It lets validation catch a bundle that paired keys from two hosts.
+func PublicFromPrivate(private string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(private)
+	if err != nil || len(raw) != 32 {
+		return "", fmt.Errorf("wgkeys: private key must be 32 base64 bytes")
+	}
+	pub, err := curve25519.X25519(raw, curve25519.Basepoint)
+	if err != nil {
+		return "", fmt.Errorf("wgkeys: deriving public key: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(pub), nil
+}

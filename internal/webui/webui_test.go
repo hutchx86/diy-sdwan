@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
@@ -60,7 +61,8 @@ func (f *fakeClient) ListNetworkConf(context.Context, string) ([]unifi.NetworkCl
 // traffic actually lands, see firewallsync's package doc comment), no
 // local networks, so Reconcile always finds nothing to do and never
 // errors. webui's own tests are about the route-sync trigger path, not
-// firewallsync's own logic (that's covered in internal/firewallsync), // this just has to not panic or get in the way.
+// firewallsync's own logic (that's covered in internal/firewallsync):
+// this just has to not panic or get in the way.
 type fakeFirewallClient struct{}
 
 func (f *fakeFirewallClient) ListNetworks(context.Context, string) ([]unifi.NetworkOverview, error) {
@@ -247,7 +249,8 @@ func TestCreateSite_PersistsAndRedirects(t *testing.T) {
 func TestCreateSite_AcceptsMultipleLANSubnets(t *testing.T) {
 	srv, path := newTestServer(t, &site.Inventory{Topology: site.TopologyMesh, OverlayCIDR: site.DefaultOverlayCIDR}, nil)
 
-	// url.Values.Add appends, producing repeated "lanCIDR" form fields, // exactly what the "+ add another subnet" button produces client-side.
+	// url.Values.Add appends, producing repeated "lanCIDR" form fields:
+	// exactly what the "+ add another subnet" button produces client-side.
 	form := url.Values{"id": {"site-b"}, "name": {"Site B"}, "consoleAddr": {"10.0.0.9"}, "apiKey": {"secret"}, "role": {"spoke"}}
 	form.Add("lanCIDR", "10.0.9.0/24")
 	form.Add("lanCIDR", "10.0.10.0/24")
@@ -560,10 +563,10 @@ func TestSyncSite_ShowsPausedStatusOnSubnetConflict(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_PrefillsCurrentSubnets(t *testing.T) {
+func TestSiteDetail_PrefillsCurrentSubnets(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -573,7 +576,7 @@ func TestEditSiteForm_PrefillsCurrentSubnets(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_ShowsExposureWidget(t *testing.T) {
+func TestSiteDetail_ShowsExposureWidget(t *testing.T) {
 	inv := hubSpokeInventory()
 	inv.Sites = append(inv.Sites, site.Site{
 		ID: "site-b", Name: "Site B", Role: site.RoleSpoke, UniFiSiteID: "default",
@@ -583,14 +586,14 @@ func TestEditSiteForm_ShowsExposureWidget(t *testing.T) {
 	srv, _ := newTestServer(t, inv, nil)
 
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
 	for _, want := range []string{"Site reachability", "site-b"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("edit form missing %q; got:\n%s", want, body)
+			t.Errorf("site page missing %q; got:\n%s", want, body)
 		}
 	}
 }
@@ -744,6 +747,85 @@ func TestWGConf_HubHasNoToggleButton(t *testing.T) {
 	}
 }
 
+func TestSiteDetail_HubShowsOnlyHubSettings(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/hub/wgconf", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Advertised endpoint", `name="endpoint"`, "WireGuard server config", "Hub setup",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("hub page missing %q; got:\n%s", want, body)
+		}
+	}
+	// None of these do anything for the hub: it is never synced over the API,
+	// its exposure policy is unused, and routesync returns no reachable set.
+	for _, unwanted := range []string{
+		"Sync now", "Console address", "Console certificate", "Public certificate URL",
+		"Site reachability", "Reachable through this tunnel", "never synced",
+	} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("hub page should not show %q; got:\n%s", unwanted, body)
+		}
+	}
+}
+
+func TestUpdateSite_PersistsHubEndpoint(t *testing.T) {
+	srv, path := newTestServer(t, hubSpokeInventory(), nil)
+	form := url.Values{
+		"lanCIDR":  {"10.9.0.0/24"},
+		"endpoint": {"hub.example.net:51821"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/sites/hub/edit", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302; body: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/sites/hub/wgconf" {
+		t.Errorf("Location = %q, want /sites/hub/wgconf", got)
+	}
+
+	inv, err := site.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := inv.Find("hub").WireGuard.AdvertisedEndpoint; got != "hub.example.net:51821" {
+		t.Errorf("AdvertisedEndpoint = %q, want the submitted endpoint", got)
+	}
+}
+
+func TestUpdateSite_RejectsInvalidHubEndpoint(t *testing.T) {
+	srv, path := newTestServer(t, hubSpokeInventory(), nil)
+	form := url.Values{
+		"lanCIDR":  {"10.9.0.0/24"},
+		"endpoint": {"not-a-host-port"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/sites/hub/edit", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (re-rendered page with error)", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "advertised endpoint must be host:port") {
+		t.Errorf("expected an endpoint error in the response body; got:\n%s", body)
+	}
+
+	inv, err := site.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := inv.Find("hub").WireGuard.AdvertisedEndpoint; got != "vpn.example.com:51820" {
+		t.Errorf("AdvertisedEndpoint = %q, want the original left untouched after a rejected update", got)
+	}
+}
+
 func TestSetTheme_SetsCookieAndRedirects(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	form := url.Values{"accent": {"pink"}, "return": {"/sites"}}
@@ -784,15 +866,15 @@ func TestSetTheme_RejectsUnknownAccent(t *testing.T) {
 func TestRender_AccentFromCookie(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 
-	// Default (no cookie) is green.
+	// Default (no cookie) is indigo, matching diy-port and diy-key.
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites", nil))
-	if body := rec.Body.String(); !strings.Contains(body, `class="theme-green"`) {
-		t.Errorf("expected the default green theme; got:\n%s", body)
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/settings", nil))
+	if body := rec.Body.String(); !strings.Contains(body, `class="theme-indigo"`) {
+		t.Errorf("expected the default indigo theme; got:\n%s", body)
 	}
 
 	// A cookie overrides it, and the picker marks that swatch selected.
-	req := httptest.NewRequest(http.MethodGet, "/sites", nil)
+	req := httptest.NewRequest(http.MethodGet, "/settings", nil)
 	req.AddCookie(&http.Cookie{Name: accentCookie, Value: "indigo"})
 	rec = httptest.NewRecorder()
 	srv.Routes().ServeHTTP(rec, req)
@@ -805,19 +887,20 @@ func TestRender_AccentFromCookie(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_NoLongerHasRouteControl(t *testing.T) {
-	inv := hubSpokeInventory()
-	inv.Sites = append(inv.Sites, site.Site{
-		ID: "site-b", Name: "Site B", Role: site.RoleSpoke, UniFiSiteID: "default",
-		LANSubnets: []string{"10.0.2.0/24"},
-		WireGuard:  site.WireGuardConfig{PublicKey: "site-b-pub", OverlayIP: "10.100.0.3/32"},
-	})
-	srv, _ := newTestServer(t, inv, nil)
+func TestSiteDetail_HasSingleManageActionAndInlineConfigForm(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
-	if body := rec.Body.String(); strings.Contains(body, "Route control") {
-		t.Errorf("the separate route-control fieldset should be gone; got:\n%s", body)
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, `action="/sites/site-a/edit"`) {
+		t.Errorf("the site page should carry the edit form; got:\n%s", body)
+	}
+	if !strings.Contains(body, "Configuration") {
+		t.Errorf("the site page should have a configuration panel; got:\n%s", body)
+	}
+	if strings.Contains(body, `href="/sites/site-a/edit"`) {
+		t.Errorf("the site page should not link to a separate edit page; got:\n%s", body)
 	}
 }
 
@@ -869,22 +952,34 @@ func TestTopology_MarksDisabledRoutes(t *testing.T) {
 	}
 }
 
-func TestEditSiteForm_NotFoundForUnknownSite(t *testing.T) {
+func TestEditSiteForm_RedirectsToSiteDetail(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/nope/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); got != "/sites/site-a/wgconf" {
+		t.Errorf("Location = %q, want /sites/site-a/wgconf", got)
+	}
+}
+
+func TestSiteDetail_NotFoundForUnknownSite(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/nope/wgconf", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
 }
 
-func TestEditSiteForm_PrefillsConsoleCertURL(t *testing.T) {
+func TestSiteDetail_PrefillsConsoleCertURL(t *testing.T) {
 	inv := hubSpokeInventory()
 	inv.Find("site-a").ConsoleCertURL = "https://pki.example.com/console.pem"
 	srv, _ := newTestServer(t, inv, nil)
 
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/edit", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites/site-a/wgconf", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -1776,83 +1871,19 @@ func TestWGConf_ShowsErrorWhenHubIncomplete(t *testing.T) {
 	}
 }
 
-func TestSettings_DefaultsToInventoryTopology(t *testing.T) {
-	inv := hubSpokeInventory() // topology: hub-and-spoke
-	srv, _ := newTestServer(t, inv, nil)
+func TestSettings_NoTopologySelector(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 
 	rec := httptest.NewRecorder()
 	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/settings", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), `value="hub-and-spoke" selected`) {
-		t.Errorf("expected hub-and-spoke to be pre-selected; got:\n%s", rec.Body.String())
-	}
-}
-
-func TestSettings_UpdatesTopology(t *testing.T) {
-	srv, path := newTestServer(t, &site.Inventory{Topology: site.TopologyMesh, OverlayCIDR: site.DefaultOverlayCIDR}, nil)
-
-	form := url.Values{"topology": {"hub-and-spoke"}}
-	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302; body: %s", rec.Code, rec.Body.String())
-	}
-	inv, err := site.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if inv.Topology != site.TopologyHubSpoke {
-		t.Errorf("Topology = %q, want hub-and-spoke", inv.Topology)
-	}
-}
-
-func TestSettings_RejectsUnknownTopology(t *testing.T) {
-	srv, path := newTestServer(t, &site.Inventory{Topology: site.TopologyMesh, OverlayCIDR: site.DefaultOverlayCIDR}, nil)
-
-	form := url.Values{"topology": {"star-shaped"}}
-	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (re-rendered with error)", rec.Code)
-	}
-	inv, err := site.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if inv.Topology != site.TopologyMesh {
-		t.Errorf("Topology = %q, an invalid submission must not change it", inv.Topology)
-	}
-}
-
-func TestSettings_RejectsUnimplementedMeshTopology(t *testing.T) {
-	srv, path := newTestServer(t, hubSpokeInventory(), nil) // topology: hub-and-spoke
-
-	form := url.Values{"topology": {"mesh"}}
-	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (re-rendered with an error, not saved)", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "implemented yet") {
-		t.Errorf("expected a 'not implemented' error; got:\n%s", rec.Body.String())
-	}
-	inv, err := site.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if inv.Topology != site.TopologyHubSpoke {
-		t.Errorf("Topology = %q, rejecting mesh must leave the inventory unchanged", inv.Topology)
+	body := rec.Body.String()
+	for _, unwanted := range []string{`id="topology"`, "Save topology", "mesh"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("settings page still contains %q; got:\n%s", unwanted, body)
+		}
 	}
 }
 
@@ -1861,9 +1892,12 @@ type fakeReporter struct {
 	updated  *reporter.Config
 	disabled bool
 	err      error
+	retried  int
 }
 
 func (f *fakeReporter) Status() reporter.Status { return f.status }
+
+func (f *fakeReporter) ReportNow() { f.retried++ }
 
 func (f *fakeReporter) Update(cfg reporter.Config) error {
 	if f.err != nil {
@@ -1992,6 +2026,41 @@ func TestSettings_UpdatesReporter(t *testing.T) {
 	}
 }
 
+func TestSettings_ReporterPassesHTTPPolicy(t *testing.T) {
+	post := func(srv *Server, allow string) *httptest.ResponseRecorder {
+		form := url.Values{
+			"enabled":   {"on"},
+			"endpoint":  {"http://10.100.0.2:8080/api/v1/report"},
+			"key":       {"diyo_k"},
+			"allowHTTP": {allow},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/settings/reporter", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+		return rec
+	}
+
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	fake := &fakeReporter{}
+	srv.Reporter = fake
+	if rec := post(srv, "private"); rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if fake.updated == nil || fake.updated.HTTPPolicy != reporter.HTTPPrivate {
+		t.Fatalf("reporter got %+v, want the private http policy", fake.updated)
+	}
+
+	fake.updated = nil
+	rec := post(srv, "sometimes")
+	if fake.updated != nil {
+		t.Fatal("an unknown http policy reached the reporter")
+	}
+	if !strings.Contains(rec.Body.String(), "unknown http policy") {
+		t.Errorf("expected an unknown-policy error on the page")
+	}
+}
+
 func TestSettings_DisablesReporter(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	fake := &fakeReporter{status: reporter.Status{Enabled: true, KeySet: true}}
@@ -2038,6 +2107,33 @@ func TestSettings_ReporterErrorDoesNotEchoKey(t *testing.T) {
 	}
 }
 
+func TestSettings_SavesControlKey(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	srv.Reporter = &fakeReporter{status: reporter.Status{
+		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
+	}}
+	form := url.Values{"controlKey": {"diyo_test_key"}}
+	req := httptest.NewRequest(http.MethodPost, "/settings/control", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	key, err := control.LoadKeyFile(srv.ControlKeyPath)
+	if err != nil || key != "diyo_test_key" {
+		t.Fatalf("stored key = %q, %v", key, err)
+	}
+
+	page := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/settings", nil))
+	body := page.Body.String()
+	if !strings.Contains(body, "Orchestrator control") || !strings.Contains(body, "clear control key") {
+		t.Errorf("settings page is missing the control key form")
+	}
+}
+
 func TestSettings_HidesReporterWhenNotWired(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	rec := httptest.NewRecorder()
@@ -2060,6 +2156,27 @@ func TestTopology_RendersStarForHubAndSpoke(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("topology page missing %q; got:\n%s", want, body)
 		}
+	}
+}
+
+func TestTopology_SyncedCardCountsSpokesOutOfTotal(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/topology", nil))
+	body := rec.Body.String()
+	if strings.Contains(body, "spokes plus hub") || strings.Contains(body, `<div class="k">Sites</div>`) {
+		t.Errorf("overview should not render the Sites KPI card; got:\n%s", body)
+	}
+	if !strings.Contains(body, "0 out of 1") {
+		t.Errorf("Synced card should show 0 out of 1 before any sync; got:\n%s", body)
+	}
+
+	srv.Status.Record("site-a", nil) // simulate a successful sync
+	rec = httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/topology", nil))
+	if !strings.Contains(rec.Body.String(), "1 out of 1") {
+		t.Errorf("Synced card should show 1 out of 1 after the only spoke syncs; got:\n%s", rec.Body.String())
 	}
 }
 
@@ -2299,12 +2416,24 @@ func TestDashboard_AllCardActionsAreButtons(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		`class="btn" href="/sites/site-a/wgconf"`,
-		`class="btn" href="/sites/site-a/edit"`,
 		`class="btn danger" href="/sites/site-a/delete"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard action missing %q; got:\n%s", want, body)
 		}
+	}
+	// One Manage button replaces the separate Details and Edit pair.
+	if strings.Contains(body, `href="/sites/site-a/edit"`) {
+		t.Errorf("dashboard should not link to a separate edit page; got:\n%s", body)
+	}
+}
+
+func TestDashboard_HubCardSpansTheGrid(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sites", nil))
+	if body := rec.Body.String(); !strings.Contains(body, `class="site-card hub-card"`) {
+		t.Errorf("the hub should render with the full-width hub-card class; got:\n%s", body)
 	}
 }
 
@@ -2640,5 +2769,85 @@ func TestRender_IncludesSessionCSRFToken(t *testing.T) {
 
 	if !strings.Contains(rec.Body.String(), `name="csrf_token" value="csrf-123"`) {
 		t.Errorf("rendered page is missing the session CSRF token; got:\n%s", rec.Body.String())
+	}
+}
+
+type fakeControl struct {
+	calls []reporter.Status
+	loop  control.LoopStatus
+}
+
+func (f *fakeControl) Reconfigure(st reporter.Status) error {
+	f.calls = append(f.calls, st)
+	return nil
+}
+
+func (f *fakeControl) Status() control.LoopStatus { return f.loop }
+
+func postSettings(t *testing.T, srv *Server, path string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSettings_RefusesControlKeyTheLoopCannotUse(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	ctl := &fakeControl{}
+	srv.Control = ctl
+	// The fake reporter allows what the real one would refuse, standing in
+	// for a reporter configured before the http policy existed.
+	srv.Reporter = &fakeReporter{status: reporter.Status{
+		Enabled: true, Endpoint: "http://orchestrator.example/api/v1/report",
+	}}
+	rec := postSettings(t, srv, "/settings/control", url.Values{"controlKey": {"diyo_test_key"}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "https") {
+		t.Fatalf("status = %d, want the settings page with the scheme error; body:\n%s", rec.Code, rec.Body.String())
+	}
+	if key, _ := control.LoadKeyFile(srv.ControlKeyPath); key != "" {
+		t.Fatalf("unusable key was stored: %q", key)
+	}
+	if len(ctl.calls) != 0 {
+		t.Fatalf("control loop reconfigured after a refused key")
+	}
+}
+
+func TestSettings_ReconfiguresControlLoop(t *testing.T) {
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	ctl := &fakeControl{loop: control.LoopStatus{Error: "control: loop broke"}}
+	srv.Control = ctl
+	srv.Reporter = &fakeReporter{status: reporter.Status{
+		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
+	}}
+
+	if rec := postSettings(t, srv, "/settings/control", url.Values{"controlKey": {"diyo_test_key"}}); rec.Code != http.StatusFound {
+		t.Fatalf("save key: status = %d", rec.Code)
+	}
+	if rec := postSettings(t, srv, "/settings/reporter", url.Values{
+		"enabled": {"1"}, "endpoint": {"https://other.example/api/v1/report"}, "key": {"diyr_x"},
+	}); rec.Code != http.StatusFound {
+		t.Fatalf("update reporter: status = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
+	if rec := postSettings(t, srv, "/settings/reporter", url.Values{}); rec.Code != http.StatusFound {
+		t.Fatalf("disable reporter: status = %d", rec.Code)
+	}
+	if rec := postSettings(t, srv, "/settings/control", url.Values{"clear": {"1"}}); rec.Code != http.StatusFound {
+		t.Fatalf("clear key: status = %d", rec.Code)
+	}
+	if len(ctl.calls) != 4 {
+		t.Fatalf("control loop reconfigured %d times, want 4", len(ctl.calls))
+	}
+	if got := ctl.calls[1].Endpoint; got != "https://other.example/api/v1/report" {
+		t.Fatalf("reconfigured with endpoint %q, want the new one", got)
+	}
+
+	page := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/settings", nil))
+	if !strings.Contains(page.Body.String(), "control: loop broke") {
+		t.Errorf("settings page does not show the control loop error")
 	}
 }

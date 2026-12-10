@@ -1,10 +1,16 @@
 {{define "content"}}
-<h1>Delete {{.SiteName}} <span class="muted">- {{.SiteID}}</span></h1>
+<div class="page-head">
+  <div>
+    <h1>Delete {{.SiteName}}</h1>
+    <div class="sub">{{.SiteID}}</div>
+  </div>
+  <div class="actions"><a class="btn" href="/sites/{{.SiteID}}/wgconf">Cancel</a></div>
+</div>
 
 <div class="banner warn">
   <strong>This can't be undone.</strong> Deleting <strong>{{.SiteName}}</strong> removes it from the inventory,
   best-effort deletes its sdwand-managed routes and firewall policies from its own console, then re-syncs
-  every other spoke (whose desired routes/policies include this site's subnets).
+  every other spoke, whose desired routes and policies include this site's subnets.
 </div>
 
 <div class="panel">
@@ -16,8 +22,8 @@
       <p class="hint">Must match exactly, including the capital D.</p>
     </div>
     <div class="actions">
-      <button type="submit" class="danger">delete {{.SiteName}}</button>
-      <a class="btn" href="/sites">cancel</a>
+      <button type="submit" class="danger">Delete {{.SiteName}}</button>
+      <a class="btn" href="/sites">Cancel</a>
     </div>
   </form>
 </div>

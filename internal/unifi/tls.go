@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -30,7 +31,7 @@ type TLSOptions struct {
 	// RootCAs, when non-nil, is used in addition to the system roots to
 	// verify the console's certificate chain.
 	RootCAs *x509.CertPool
-	// CertURL, when set, names an http(s) URL serving the console's public
+	// CertURL, when set, names an https URL serving the console's public
 	// certificate as PEM (one or more certs). It is fetched when the Client
 	// is built, once per sync, and the fetched cert(s) are added to this
 	// console's trust pool, so a rotated certificate is picked up on the
@@ -149,14 +150,18 @@ func CertFingerprint(cert *x509.Certificate) string {
 // proposal to verify out-of-band, not as proof. See the `pin-site` command.
 func FetchCertFingerprint(ctx context.Context, addr string) (string, error) {
 	dialer := &net.Dialer{Timeout: defaultTimeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", ensurePort(addr, "443"), &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, // fetching the cert to pin it, not trusting it yet
-	})
+	raw, err := dialer.DialContext(ctx, "tcp", ensurePort(addr, "443"))
 	if err != nil {
 		return "", fmt.Errorf("unifi: fetching certificate from %s: %w", addr, err)
 	}
+	conn := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // fetching the cert to pin it, not trusting it yet
+	})
 	defer conn.Close()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return "", fmt.Errorf("unifi: fetching certificate from %s: %w", addr, err)
+	}
 	certs := conn.ConnectionState().PeerCertificates
 	if len(certs) == 0 {
 		return "", fmt.Errorf("unifi: %s presented no certificate", addr)
@@ -171,6 +176,23 @@ func ensurePort(addr, defPort string) string {
 	return net.JoinHostPort(addr, defPort)
 }
 
+// newCertFetchClient returns the client that fetches a CertURL. It verifies
+// the server against the system trust store and refuses a redirect off https.
+// Tests replace it to trust an httptest server.
+var newCertFetchClient = func() *http.Client {
+	return &http.Client{Timeout: defaultTimeout, CheckRedirect: httpsOnlyRedirect}
+}
+
+func httpsOnlyRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("unifi: refusing redirect from %s to non-https %s", via[0].URL, req.URL)
+	}
+	if len(via) >= 10 {
+		return errors.New("unifi: stopped after 10 redirects")
+	}
+	return nil
+}
+
 // certMaxBytes bounds a certificate fetch so a misbehaving URL can't stream
 // an unbounded body into memory. A PEM bundle of a few certs is a few KB.
 const certMaxBytes = 1 << 20
@@ -182,11 +204,17 @@ const certMaxBytes = 1 << 20
 // other sites. Every error is returned as-is; the caller (New) records it so
 // it surfaces on each request rather than failing client construction.
 func certPoolForURL(ctx context.Context, rawURL string, base *x509.CertPool) (*x509.CertPool, error) {
+	// The fetched certificate becomes a trust anchor, so the fetch itself must
+	// be authenticated. Over plain http anyone on the path could substitute
+	// their own certificate and then impersonate the console.
+	if u, err := url.Parse(rawURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, fmt.Errorf("unifi: console certificate URL %q must be an absolute https URL", rawURL)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("unifi: building certificate request for %s: %w", rawURL, err)
 	}
-	resp, err := (&http.Client{Timeout: defaultTimeout}).Do(req)
+	resp, err := newCertFetchClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("unifi: fetching certificate from %s: %w", rawURL, err)
 	}

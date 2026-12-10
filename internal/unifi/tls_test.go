@@ -123,16 +123,61 @@ func TestClient_MalformedPinSurfacesFromRequests(t *testing.T) {
 	}
 }
 
-// pemCertSrv serves cert's DER as a PEM certificate over plain HTTP, the way
-// an operator would publish a console's public certificate at a URL.
+// pemCertSrv serves cert's DER as a PEM certificate over HTTPS, the way an
+// operator would publish a console's public certificate at a URL.
 func pemCertSrv(t *testing.T, cert []byte) *httptest.Server {
 	t.Helper()
 	body := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return certFetchSrv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write(body)
 	}))
+}
+
+// certFetchSrv starts an HTTPS server and makes the CertURL fetch trust it.
+// Only the fetch trusts it: the console connection still verifies against
+// the fetched PEM alone.
+func certFetchSrv(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
+	prev := newCertFetchClient
+	newCertFetchClient = func() *http.Client {
+		c := srv.Client()
+		c.CheckRedirect = httpsOnlyRedirect
+		return c
+	}
+	t.Cleanup(func() { newCertFetchClient = prev })
 	return srv
+}
+
+func TestClient_CertURLRejectsPlainHTTP(t *testing.T) {
+	fetched := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched = true
+	}))
+	defer srv.Close()
+
+	client := New("10.0.0.1", "key", TLSOptions{CertURL: srv.URL})
+	_, err := client.Info(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "must be an absolute https URL") {
+		t.Fatalf("error = %v, want an https-required error", err)
+	}
+	if fetched {
+		t.Error("a plain http certificate URL was fetched")
+	}
+}
+
+func TestClient_CertURLRefusesRedirectToHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("followed a redirect to plain http")
+	}))
+	defer plain.Close()
+	srv := certFetchSrv(t, http.RedirectHandler(plain.URL+"/cert.pem", http.StatusFound))
+
+	client := New("10.0.0.1", "key", TLSOptions{CertURL: srv.URL})
+	if _, err := client.Info(context.Background()); err == nil || !strings.Contains(err.Error(), "non-https") {
+		t.Fatalf("error = %v, want a refused-redirect error", err)
+	}
 }
 
 func TestClient_CertURLTrustsFetchedCert(t *testing.T) {
@@ -184,10 +229,9 @@ func selfSignedCertDER(t *testing.T) []byte {
 }
 
 func TestClient_CertURLWithoutPEMSurfacesFromRequests(t *testing.T) {
-	certSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	certSrv := certFetchSrv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("not a certificate"))
 	}))
-	defer certSrv.Close()
 
 	client := New("10.0.0.1", "key", TLSOptions{CertURL: certSrv.URL})
 	_, err := client.Info(context.Background())
@@ -211,5 +255,21 @@ func TestClient_CertURLIgnoredWhenPinned(t *testing.T) {
 	})
 	if _, err := client.Info(context.Background()); err != nil {
 		t.Fatalf("Info with both a pin and a cert URL: %v", err)
+	}
+}
+
+func TestSameOriginRedirect(t *testing.T) {
+	original := httptest.NewRequest(http.MethodGet, "https://console.example/api", nil)
+	same := httptest.NewRequest(http.MethodGet, "https://console.example/other", nil)
+	if err := sameOriginRedirect(same, []*http.Request{original}); err != nil {
+		t.Fatalf("same-origin redirect: %v", err)
+	}
+	otherHost := httptest.NewRequest(http.MethodGet, "https://evil.example/api", nil)
+	if err := sameOriginRedirect(otherHost, []*http.Request{original}); err == nil {
+		t.Fatal("cross-host redirect should be refused")
+	}
+	downgrade := httptest.NewRequest(http.MethodGet, "http://console.example/api", nil)
+	if err := sameOriginRedirect(downgrade, []*http.Request{original}); err == nil {
+		t.Fatal("scheme-downgrade redirect should be refused")
 	}
 }

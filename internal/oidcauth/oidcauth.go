@@ -10,11 +10,14 @@ package oidcauth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -157,12 +160,19 @@ func (a *Authenticator) CallbackHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var claims struct {
-		Email string `json:"email"`
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"email_verified"`
 	}
 	_ = idToken.Claims(&claims) // email is nice-to-have, not required
 
-	if !a.allowed(idToken.Subject, claims.Email) {
+	allowed, viaEmail := a.allowed(idToken.Subject, claims.Email)
+	if !allowed {
 		log.Printf("oidcauth: account %q is not in the allowlist", idToken.Subject)
+		http.Error(w, "account is not authorized", http.StatusForbidden)
+		return
+	}
+	if viaEmail && !claims.EmailVerified {
+		log.Printf("oidcauth: account %q matched by an unverified email", idToken.Subject)
 		http.Error(w, "account is not authorized", http.StatusForbidden)
 		return
 	}
@@ -177,6 +187,7 @@ func (a *Authenticator) CallbackHandler(w http.ResponseWriter, r *http.Request) 
 		Email:   claims.Email,
 		CSRF:    csrf,
 		Expiry:  time.Now().Add(24 * time.Hour),
+		Version: a.authVersion(),
 	}
 	cookieValue, err := websession.Sign(a.cfg.SessionKey, session)
 	if err != nil {
@@ -195,10 +206,13 @@ func (a *Authenticator) CallbackHandler(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// LogoutHandler clears the local session cookie. It does not also call the
+// LogoutHandler revokes the session and clears its cookie. It does not also call the
 // issuer's end-session endpoint.
 func (a *Authenticator) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s, ok := websession.SessionFromContext(r.Context()); ok {
+		websession.Revoke(s)
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     a.cfg.CookieName,
 		Path:     "/",
@@ -225,6 +239,10 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 			websession.Deny(w, r)
 			return
 		}
+		if session.Version != a.authVersion() {
+			websession.Deny(w, r)
+			return
+		}
 		if !websession.ValidateCSRF(r, session) {
 			http.Error(w, "forbidden: invalid CSRF token", http.StatusForbidden)
 			return
@@ -241,21 +259,34 @@ func SessionFromContext(ctx context.Context) (websession.Session, bool) {
 
 // allowed reports whether subject or email matches the configured
 // allowlists. With both lists empty, any authenticated account is allowed.
-func (a *Authenticator) allowed(subject, email string) bool {
+// viaEmail is true when the match came from the email list, which requires a
+// verified email claim.
+func (a *Authenticator) allowed(subject, email string) (allowed, viaEmail bool) {
 	if len(a.cfg.AllowedSubjects) == 0 && len(a.cfg.AllowedEmails) == 0 {
-		return true
+		return true, false
 	}
 	for _, s := range a.cfg.AllowedSubjects {
 		if s == subject {
-			return true
+			return true, false
 		}
 	}
 	for _, e := range a.cfg.AllowedEmails {
 		if strings.EqualFold(e, email) {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, false
+}
+
+// authVersion hashes the authorization configuration that a session was
+// issued under. Changing an allowlist invalidates old sessions on restart.
+func (a *Authenticator) authVersion() string {
+	subjects := append([]string(nil), a.cfg.AllowedSubjects...)
+	emails := append([]string(nil), a.cfg.AllowedEmails...)
+	sort.Strings(subjects)
+	sort.Strings(emails)
+	sum := sha256.Sum256([]byte(strings.Join(subjects, "\x00") + "\x00" + strings.Join(emails, "\x00")))
+	return hex.EncodeToString(sum[:])
 }
 
 func setTempCookie(w http.ResponseWriter, name, value string, secure bool) {

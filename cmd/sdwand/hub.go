@@ -15,6 +15,7 @@ import (
 // than on-by-default.
 type hubWGConfig struct {
 	Enabled   bool
+	Enforce   bool
 	Iface     string
 	ConfigDir string
 }

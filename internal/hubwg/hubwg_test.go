@@ -22,7 +22,8 @@ type fakeCmd struct {
 // records every call made for assertions.
 type fakeRunner struct {
 	calls []fakeCmd
-	// linkExists controls whether "ip link show <iface>" succeeds, // this is Apply's own signal for "already up" (sync in place) vs
+	// linkExists controls whether "ip link show <iface>" succeeds:
+	// this is Apply's own signal for "already up" (sync in place) vs
 	// "doesn't exist yet" (full wg-quick up).
 	linkExists bool
 	// routeShowOutput is returned for "ip route show dev <iface>".
