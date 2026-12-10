@@ -203,12 +203,14 @@ type Client struct {
 	sleep    func(ctx context.Context, d time.Duration) bool
 	status   func(string)
 
-	mu         sync.Mutex
-	done       map[string]outcome
-	order      []string
-	history    map[string]string
-	historyErr string
-	statePath  string
+	mu      sync.Mutex
+	done    map[string]outcome
+	order   []string
+	history map[string]string
+	// historyOrder lists history's ids, oldest first, for trimming.
+	historyOrder []string
+	historyErr   string
+	statePath    string
 }
 
 // New builds a control client. The HTTP client uses the reporter's TLS
@@ -269,6 +271,9 @@ func New(cfg Config, exec Executor, logf func(format string, args ...any)) (*Cli
 	return client, nil
 }
 
+// maxHistory bounds how many command ids are remembered across restarts.
+const maxHistory = 200
+
 func (c *Client) loadHistory() {
 	if c.statePath == "" {
 		return
@@ -282,7 +287,8 @@ func (c *Client) loadHistory() {
 		return
 	}
 	var payload struct {
-		Seen map[string]string `json:"seen"`
+		Seen  map[string]string `json:"seen"`
+		Order []string          `json:"order"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		c.historyErr = err.Error()
@@ -295,6 +301,18 @@ func (c *Client) loadHistory() {
 	for id, status := range payload.Seen {
 		c.history[id] = status
 	}
+	ordered := make(map[string]bool, len(payload.Order))
+	for _, id := range payload.Order {
+		ordered[id] = true
+	}
+	// A file written before the order was saved has ids with no known age.
+	// They count as the oldest.
+	for id := range c.history {
+		if !ordered[id] {
+			c.historyOrder = append(c.historyOrder, id)
+		}
+	}
+	c.historyOrder = append(c.historyOrder, payload.Order...)
 }
 
 func (c *Client) saveStatus(id, status string) error {
@@ -306,15 +324,18 @@ func (c *Client) saveStatus(id, status string) error {
 		updated[key] = value
 	}
 	updated[id] = status
-	for len(updated) > 200 {
-		for key := range updated {
-			if key != id {
-				delete(updated, key)
-				break
-			}
+	order := make([]string, 0, len(updated))
+	for _, key := range c.historyOrder {
+		if _, ok := updated[key]; ok && key != id {
+			order = append(order, key)
 		}
 	}
-	data, err := json.Marshal(map[string]any{"seen": updated})
+	order = append(order, id)
+	for len(order) > maxHistory {
+		delete(updated, order[0])
+		order = order[1:]
+	}
+	data, err := json.Marshal(map[string]any{"seen": updated, "order": order})
 	if err != nil {
 		return err
 	}
@@ -347,6 +368,7 @@ func (c *Client) saveStatus(id, status string) error {
 		return err
 	}
 	c.history = updated
+	c.historyOrder = order
 	return nil
 }
 

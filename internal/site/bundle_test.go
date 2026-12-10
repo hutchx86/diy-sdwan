@@ -378,6 +378,31 @@ func TestMergeFrom_RedactedCanUpdateButNotAdd(t *testing.T) {
 	}
 }
 
+// A redacted merge keeps the stored API key, so a bundle that moves a console
+// would send that key to whatever host the bundle names.
+func TestMergeFrom_RedactedCannotMoveConsole(t *testing.T) {
+	dst := bundleTestInventory(t)
+	before := dst.Clone()
+
+	src := bundleTestInventory(t)
+	src.Find("site-a").ConsoleAddr = "192.0.2.66"
+	redacted := src.Clone()
+	redacted.Redact()
+
+	_, err := dst.MergeFrom(redacted, true, true)
+	if err == nil || !strings.Contains(err.Error(), "console address") {
+		t.Fatalf("err = %v, want a refusal to change the console address", err)
+	}
+	if got, want := dst.Find("site-a").ConsoleAddr, before.Find("site-a").ConsoleAddr; got != want {
+		t.Errorf("console address = %q, want %q", got, want)
+	}
+
+	// Without -overwrite the site is skipped, so there is nothing to refuse.
+	if _, err := dst.MergeFrom(redacted, true, false); err != nil {
+		t.Errorf("merge without overwrite: %v", err)
+	}
+}
+
 func TestMergeFrom_InvalidResultLeavesTargetUntouched(t *testing.T) {
 	dst := bundleTestInventory(t)
 	before := dst.Clone()

@@ -196,6 +196,8 @@ func main() {
 // remaining arguments. It skips value-taking flags so a value is never
 // mistaken for the command, and moves all flags ahead of positional
 // arguments because Go's flag package stops at the first non-flag token.
+// "-all" is sync-routes and sync-firewall's argument, not a flag, so it is
+// kept as a positional behind a "--".
 func extractCommand(fs *flag.FlagSet, args []string) (string, []string) {
 	takesValue := map[string]bool{}
 	fs.VisitAll(func(f *flag.Flag) { takesValue[f.Name] = !isBoolFlag(f.Value) })
@@ -215,7 +217,9 @@ func extractCommand(fs *flag.FlagSet, args []string) (string, []string) {
 			terminated = true
 			break
 		}
-		if len(a) > 1 && a[0] == '-' {
+		if a == "-all" {
+			terminated = true
+		} else if len(a) > 1 && a[0] == '-' {
 			flags = append(flags, a)
 			name := strings.TrimLeft(a, "-")
 			if !strings.ContainsRune(name, '=') && takesValue[name] && i+1 < len(args) {
