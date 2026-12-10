@@ -51,8 +51,8 @@ OIDC is the default auth mode and requires `-oidc-issuer`, `-oidc-client-id`,
 `-oidc-redirect-url` and a client secret. The client secret can come from
 `OIDC_CLIENT_SECRET` and the session key from `SESSION_KEY`; the other settings
 are flags only. Password mode needs `set-password` first. Reporter and control
-environment variables are listed in
-[Orchestrator reporting and control](../how-to/orchestrator.md).
+environment variables, including the one-time adoption-token form, are listed
+in [Orchestrator reporting and control](../how-to/orchestrator.md).
 
 ## State files
 

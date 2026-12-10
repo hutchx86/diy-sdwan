@@ -20,6 +20,14 @@ The Settings form stores the endpoint, interval, CA and key in `reporter.json`
 next to the inventory, mode 0600. Saving restarts the reporter without a daemon
 restart. The key is never shown again and is not included in a backup bundle.
 
+The **Adopt with one-time token** form redeems a `diyoe_` token from the
+orchestrator deployment page. It derives `/api/v1/enroll` from the report
+endpoint, stores the returned report key in `reporter.json` and the returned
+control key in `control.json`, then reconfigures both loops. The token is
+single-use and expires after 30 minutes. The manual reporter and control forms
+remain available. Environment-managed reporters or control keys refuse
+adoption.
+
 HTTPS is required by default. Plain HTTP needs an explicit policy: `never`
 accepts none, `private` accepts `localhost` or a literal loopback, RFC 1918,
 `fc00::/7` or `100.64.0.0/10` address, and `any` accepts any host. Hostnames

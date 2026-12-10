@@ -1908,6 +1908,8 @@ func (f *fakeReporter) Update(cfg reporter.Config) error {
 	f.status.Source = reporter.SourceUI
 	f.status.Endpoint = cfg.Endpoint
 	f.status.Interval = cfg.Interval
+	f.status.HTTPPolicy = cfg.HTTPPolicy
+	f.status.CAFile = cfg.CAFile
 	if cfg.Key != "" {
 		f.status.KeySet = true
 	}
@@ -2023,6 +2025,53 @@ func TestSettings_UpdatesReporter(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), key) {
 		t.Errorf("response echoed the report key")
+	}
+}
+
+func TestSettings_AdoptsTokenAndSavesBothKeys(t *testing.T) {
+	enroll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/enroll" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"schema":"diy.enroll/v1",
+			"project":{"id":"p1","name":"sdwan","kind":"diy-sdwan"},
+			"report_endpoint":"` + "http://" + r.Host + `/api/v1/report",
+			"report_key":"diyo_report",
+			"control_key":"diyo_control",
+			"interval_seconds":15
+		}`))
+	}))
+	defer enroll.Close()
+
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	fake := &fakeReporter{}
+	srv.Reporter = fake
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	ctl := &fakeControl{}
+	srv.Control = ctl
+
+	form := url.Values{
+		"endpoint":  {enroll.URL + "/api/v1/report"},
+		"token":     {"diyoe_test_token"},
+		"allowHTTP": {"private"},
+	}
+	rec := postSettings(t, srv, "/settings/adopt", form)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
+	if fake.updated == nil || fake.updated.Key != "diyo_report" ||
+		fake.updated.Endpoint != enroll.URL+"/api/v1/report" ||
+		fake.updated.Interval != 15*time.Second {
+		t.Fatalf("updated reporter = %+v", fake.updated)
+	}
+	key, err := control.LoadKeyFile(srv.ControlKeyPath)
+	if err != nil || key != "diyo_control" {
+		t.Fatalf("control key = %q, err = %v", key, err)
+	}
+	if len(ctl.calls) != 1 {
+		t.Fatalf("control loop reconfigured %d times, want 1", len(ctl.calls))
 	}
 }
 
