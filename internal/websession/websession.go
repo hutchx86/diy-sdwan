@@ -137,12 +137,16 @@ func NewCSRFToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// MaxUploadBytes caps a multipart request body: an 8 MiB bundle plus the
+// form around it.
+const MaxUploadBytes = 8<<20 + 64<<10
+
 // ValidateCSRF reports whether r carries s's CSRF token. Safe methods pass
 // without a token. The token may arrive in the X-CSRF-Token header or a
 // urlencoded form field. Multipart requests may also use the csrf_token
-// query parameter, so this check does not read the body before the
-// handler's size limit applies. Other requests may not: a token in a URL
-// can end up in proxy and access logs.
+// query parameter. Other requests may not: a token in a URL can end up in
+// proxy and access logs. Reading a multipart body here limits it to
+// MaxUploadBytes.
 func ValidateCSRF(r *http.Request, s Session) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
@@ -156,8 +160,10 @@ func ValidateCSRF(r *http.Request, s Session) bool {
 		// up in proxy logs, so new forms must not use them.
 		token = r.URL.Query().Get("csrf_token")
 		if token == "" {
-			// Parse the form early so the hidden field is visible. The
-			// import handler caps the upload; this only parses the parts.
+			// Parse the form early so the hidden field is visible. This
+			// runs before any handler, so the cap has to be set here, or
+			// an oversized upload is written to disk in full.
+			r.Body = http.MaxBytesReader(nil, r.Body, MaxUploadBytes)
 			if err := r.ParseMultipartForm(8 << 20); err == nil {
 				token = r.FormValue("csrf_token")
 			}

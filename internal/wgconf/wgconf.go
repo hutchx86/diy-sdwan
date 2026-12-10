@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"unicode"
 
 	"github.com/hutchx86/diy-sdwan/internal/site"
 )
@@ -28,6 +29,9 @@ var privateUseSupernets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/1
 // import. Only hub-and-spoke is implemented, where a spoke peers only with
 // the hub. Direct mesh peering needs a separate config per pair.
 func SpokeConfig(inv *site.Inventory, spoke site.Site) (string, error) {
+	if err := checkValues(inv, spoke); err != nil {
+		return "", err
+	}
 	if inv.Topology != site.TopologyHubSpoke {
 		return "", fmt.Errorf("wgconf: SpokeConfig only supports hub-and-spoke topology, inventory is %q", inv.Topology)
 	}
@@ -102,6 +106,9 @@ func SpokeConfig(inv *site.Inventory, spoke site.Site) (string, error) {
 // explicitly: the box's own LAN is inside 192.168.0.0/16, so a supernet
 // would route the box's own LAN into the tunnel.
 func FritzboxConfig(inv *site.Inventory, client site.Site) (string, error) {
+	if err := checkValues(inv, client); err != nil {
+		return "", err
+	}
 	if inv.Topology != site.TopologyHubSpoke {
 		return "", fmt.Errorf("wgconf: FritzboxConfig only supports hub-and-spoke topology, inventory is %q", inv.Topology)
 	}
@@ -198,6 +205,9 @@ func FritzboxConfig(inv *site.Inventory, client site.Site) (string, error) {
 // spoke, or changing its LAN subnets, changes the hub's peer list, so the
 // config is regenerated and re-applied repeatedly.
 func HubConfig(inv *site.Inventory, hub site.Site) (string, error) {
+	if err := checkValues(inv, hub); err != nil {
+		return "", err
+	}
 	if inv.Topology != site.TopologyHubSpoke {
 		return "", fmt.Errorf("wgconf: HubConfig only supports hub-and-spoke topology, inventory is %q", inv.Topology)
 	}
@@ -285,9 +295,33 @@ func HubConfig(inv *site.Inventory, hub site.Site) (string, error) {
 	return b.String(), nil
 }
 
-func displayName(s site.Site) string {
-	if s.Name != "" {
-		return s.Name
+// checkValues refuses to render from values that could add config lines. The
+// inventory is validated when saved but not when loaded, so a file written by
+// an older build is checked again here.
+func checkValues(inv *site.Inventory, target site.Site) error {
+	if site.HasControlChar(inv.OverlayCIDR) {
+		return fmt.Errorf("wgconf: overlay CIDR %q contains a control character", inv.OverlayCIDR)
 	}
-	return s.ID
+	for _, s := range append([]site.Site{target}, inv.Sites...) {
+		if err := s.CheckConfigValues(); err != nil {
+			return fmt.Errorf("wgconf: %w", err)
+		}
+	}
+	return nil
+}
+
+// displayName is only used in a config comment. Control characters become
+// spaces so a name cannot end the comment, and a bad name already on disk
+// does not stop the hub config from being applied.
+func displayName(s site.Site) string {
+	name := s.Name
+	if name == "" {
+		name = s.ID
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, name)
 }

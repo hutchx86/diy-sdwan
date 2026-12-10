@@ -188,7 +188,7 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	client := clientKey(r)
 	// Checked before bcrypt, so a blocked client costs no hashing work.
-	if !a.limiter.allowed(client) {
+	if !a.limiter.attempt(client) {
 		http.Redirect(w, r, "/auth/login?err=limit", http.StatusFound)
 		return
 	}
@@ -205,7 +205,6 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		// CompareHashAndPassword against a fixed dummy hash so this path
 		// costs the same as a real mismatch, not an early return.
 		bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
-		a.limiter.fail(client)
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
 	}
@@ -216,7 +215,6 @@ func (a *Authenticator) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	// timing difference tells an attacker the username exists.
 	pwErr := bcrypt.CompareHashAndPassword([]byte(creds.PasswordHash), []byte(password))
 	if username != creds.Username || pwErr != nil {
-		a.limiter.fail(client)
 		http.Redirect(w, r, "/auth/login?err=1", http.StatusFound)
 		return
 	}

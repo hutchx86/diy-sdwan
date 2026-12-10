@@ -15,7 +15,6 @@ import (
 	"io"
 	"log"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -660,48 +659,6 @@ func (s *Server) handleEditSiteForm(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/sites/"+r.PathValue("id")+"/wgconf", http.StatusFound)
 }
 
-// validateAdvertisedEndpoint checks the hub's public host:port before it is
-// stored. An empty value is allowed (it clears the endpoint); wgconf will
-// then report that spokes cannot be generated until it is set again.
-func validateAdvertisedEndpoint(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	host, portStr, err := net.SplitHostPort(raw)
-	if err != nil {
-		return fmt.Errorf("advertised endpoint must be host:port: %v", err)
-	}
-	if strings.TrimSpace(host) == "" {
-		return fmt.Errorf("advertised endpoint must include a host")
-	}
-	if net.ParseIP(host) == nil {
-		name := strings.TrimSuffix(host, ".")
-		if name == "" || len(name) > 253 || strings.ContainsAny(name, " \t\r\n/\\@") {
-			return fmt.Errorf("advertised endpoint host is not valid")
-		}
-		for _, label := range strings.Split(name, ".") {
-			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-				return fmt.Errorf("advertised endpoint host is not valid")
-			}
-			for _, r := range label {
-				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-') {
-					return fmt.Errorf("advertised endpoint host is not valid")
-				}
-			}
-		}
-	}
-	for _, r := range portStr {
-		if r < '0' || r > '9' {
-			return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
-		}
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("advertised endpoint port must be between 1 and 65535")
-	}
-	return nil
-}
-
 // handleUpdateSite saves a site's edited LAN subnets and exposure policy,
 // then re-syncs routes for every non-hub site in the inventory, not just
 // this one, every spoke's desired routes are computed from every *other*
@@ -736,7 +693,7 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		// imported config, so changing it needs a manual re-import per spoke;
 		// the form says so.
 		if target.Role == site.RoleHub && r.Form.Has("endpoint") {
-			if err := validateAdvertisedEndpoint(endpoint); err != nil {
+			if err := site.ValidateAdvertisedEndpoint(endpoint); err != nil {
 				return err
 			}
 			target.WireGuard.AdvertisedEndpoint = endpoint
@@ -1626,7 +1583,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	// Cap the whole request body, not just what ParseMultipartForm keeps in
 	// memory, otherwise an oversized upload is streamed to a temp file
 	// before the LimitReader below ever sees it.
-	r.Body = http.MaxBytesReader(w, r.Body, maxBundle+64<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, websession.MaxUploadBytes)
 	if err := r.ParseMultipartForm(maxBundle); err != nil {
 		s.renderImport(w, r, importView{Error: "could not read the upload: " + err.Error()})
 		return

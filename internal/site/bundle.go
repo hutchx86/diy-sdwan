@@ -280,8 +280,14 @@ func (inv *Inventory) Validate() error {
 		if s.WireGuard.ListenPort != 0 && (s.WireGuard.ListenPort < 1 || s.WireGuard.ListenPort > 65535) {
 			errs = append(errs, fmt.Errorf("site %q has listen port %d outside 1..65535", s.ID, s.WireGuard.ListenPort))
 		}
-		if err := validateAdvertisedEndpoint(s.WireGuard.AdvertisedEndpoint); err != nil {
+		if err := ValidateAdvertisedEndpoint(s.WireGuard.AdvertisedEndpoint); err != nil {
 			errs = append(errs, fmt.Errorf("site %q: %w", s.ID, err))
+		}
+		if HasControlChar(s.Name) {
+			errs = append(errs, fmt.Errorf("site %q: name %q contains a control character", s.ID, s.Name))
+		}
+		if err := s.CheckConfigValues(); err != nil {
+			errs = append(errs, err)
 		}
 		if s.ConsoleCertURL != "" {
 			if u, err := url.Parse(s.ConsoleCertURL); err != nil || u.Scheme != "https" || u.Host == "" {
