@@ -43,7 +43,7 @@ func (f fakeRunner) Run(ctx context.Context) {
 
 func newTestManager(t *testing.T) (*Manager, string, chan string, *atomic.Int32) {
 	t.Helper()
-	t.Setenv("DIY_ORCHESTRATOR_CONTROL_KEY", "")
+	t.Setenv("DIYSDWAN_ORCHESTRATOR_CONTROL_KEY", "")
 	keyPath := filepath.Join(t.TempDir(), "control.json")
 	started := make(chan string, 8)
 	var active, max atomic.Int32

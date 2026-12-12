@@ -374,14 +374,14 @@ func TestConfigFromEnv(t *testing.T) {
 	const key = "diyo_test_secret"
 	// Clear all four so a value in the test runner's environment cannot leak
 	// into an individual subtest.
-	t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "")
-	t.Setenv("DIY_ORCHESTRATOR_KEY", "")
-	t.Setenv("DIY_ORCHESTRATOR_INTERVAL", "")
-	t.Setenv("DIY_ORCHESTRATOR_CA", "")
+	t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", "")
+	t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", "")
+	t.Setenv("DIYSDWAN_ORCHESTRATOR_INTERVAL", "")
+	t.Setenv("DIYSDWAN_ORCHESTRATOR_CA", "")
 
 	t.Run("both unset", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "")
-		t.Setenv("DIY_ORCHESTRATOR_KEY", "")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", "")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", "")
 		_, on, err := ConfigFromEnv()
 		if err != nil || on {
 			t.Fatalf("on=%v err=%v, want disabled", on, err)
@@ -389,26 +389,26 @@ func TestConfigFromEnv(t *testing.T) {
 	})
 
 	t.Run("endpoint only", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-		t.Setenv("DIY_ORCHESTRATOR_KEY", "")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", "")
 		if _, _, err := ConfigFromEnv(); err == nil {
 			t.Fatal("expected an error")
 		}
 	})
 
 	t.Run("key only", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "")
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", "")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
 		if _, _, err := ConfigFromEnv(); err == nil {
 			t.Fatal("expected an error")
 		}
 	})
 
 	t.Run("valid defaults", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		t.Setenv("DIY_ORCHESTRATOR_INTERVAL", "")
-		t.Setenv("DIY_ORCHESTRATOR_CA", "")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_INTERVAL", "")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_CA", "")
 		cfg, on, err := ConfigFromEnv()
 		if err != nil || !on {
 			t.Fatalf("on=%v err=%v", on, err)
@@ -422,9 +422,9 @@ func TestConfigFromEnv(t *testing.T) {
 	})
 
 	t.Run("interval", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		t.Setenv("DIY_ORCHESTRATOR_INTERVAL", "15")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_INTERVAL", "15")
 		cfg, on, err := ConfigFromEnv()
 		if err != nil || !on || cfg.Interval != 15*time.Second {
 			t.Fatalf("cfg=%+v on=%v err=%v", cfg, on, err)
@@ -433,9 +433,9 @@ func TestConfigFromEnv(t *testing.T) {
 
 	t.Run("bad interval", func(t *testing.T) {
 		for _, value := range []string{"abc", "0", "-1"} {
-			t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-			t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-			t.Setenv("DIY_ORCHESTRATOR_INTERVAL", value)
+			t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+			t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+			t.Setenv("DIYSDWAN_ORCHESTRATOR_INTERVAL", value)
 			if _, _, err := ConfigFromEnv(); err == nil {
 				t.Errorf("interval %q: expected an error", value)
 			}
@@ -443,18 +443,18 @@ func TestConfigFromEnv(t *testing.T) {
 	})
 
 	t.Run("http endpoint refused without opt-in", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		t.Setenv("DIY_ORCHESTRATOR_ALLOW_HTTP", "")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP", "")
 		if _, _, err := ConfigFromEnv(); err == nil {
-			t.Fatal("http endpoint accepted without DIY_ORCHESTRATOR_ALLOW_HTTP")
+			t.Fatal("http endpoint accepted without DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP")
 		}
 	})
 
 	t.Run("http endpoint accepted with opt-in", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		t.Setenv("DIY_ORCHESTRATOR_ALLOW_HTTP", "any")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", "http://orchestrator.example/api/v1/report")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP", "any")
 		cfg, on, err := ConfigFromEnv()
 		if err != nil || !on {
 			t.Fatalf("http endpoint: on=%v err=%v", on, err)
@@ -465,26 +465,26 @@ func TestConfigFromEnv(t *testing.T) {
 	})
 
 	t.Run("unknown http policy", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		t.Setenv("DIY_ORCHESTRATOR_ALLOW_HTTP", "yes")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP", "yes")
 		if _, _, err := ConfigFromEnv(); err == nil {
-			t.Fatal("an unknown DIY_ORCHESTRATOR_ALLOW_HTTP value was accepted")
+			t.Fatal("an unknown DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP value was accepted")
 		}
 	})
 
 	t.Run("bad key prefix", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-		t.Setenv("DIY_ORCHESTRATOR_KEY", "not-a-report-key")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", "not-a-report-key")
 		if _, _, err := ConfigFromEnv(); err == nil {
 			t.Fatal("expected an error")
 		}
 	})
 
 	t.Run("bad CA path", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		t.Setenv("DIY_ORCHESTRATOR_CA", filepath.Join(t.TempDir(), "missing.pem"))
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_CA", filepath.Join(t.TempDir(), "missing.pem"))
 		if _, _, err := ConfigFromEnv(); err == nil {
 			t.Fatal("expected an error")
 		}
@@ -494,9 +494,9 @@ func TestConfigFromEnv(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		defer srv.Close()
 		path := writeTestCA(t, srv)
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", endpoint)
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
-		t.Setenv("DIY_ORCHESTRATOR_CA", path)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", endpoint)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_CA", path)
 		cfg, on, err := ConfigFromEnv()
 		if err != nil || !on {
 			t.Fatalf("on=%v err=%v", on, err)
@@ -507,8 +507,8 @@ func TestConfigFromEnv(t *testing.T) {
 	})
 
 	t.Run("errors never contain the key", func(t *testing.T) {
-		t.Setenv("DIY_ORCHESTRATOR_ENDPOINT", "ftp://orchestrator.example/api/v1/report")
-		t.Setenv("DIY_ORCHESTRATOR_KEY", key)
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_ENDPOINT", "ftp://orchestrator.example/api/v1/report")
+		t.Setenv("DIYSDWAN_ORCHESTRATOR_KEY", key)
 		_, _, err := ConfigFromEnv()
 		if err == nil {
 			t.Fatal("expected an error")

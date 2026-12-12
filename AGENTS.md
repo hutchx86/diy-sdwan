@@ -16,11 +16,11 @@ claiming a change works, and report the exact command and result.
 ## Layout
 
 - `cmd/sdwand/`: CLI and daemon entry point, one file per command group.
-- `internal/`: inventory (`site`), sync (`routesync`, `firewallsync`), hub
-  WireGuard (`hubwg`, `wgconf`), console client (`protocol/unifi`),
-  orchestrator reporting and control (`orchestrator`), host metrics (`host`),
-  web UI (`webui`), auth (`oidcauth`, `passwordauth`, `websession`), and
-  metrics.
+- `internal/`: shared env handling (`core`), inventory (`site`), sync
+  (`routesync`, `firewallsync`), hub WireGuard (`hubwg`, `wgconf`), console
+  client (`protocol/unifi`), orchestrator reporting and control
+  (`orchestrator`), host metrics (`host`), web UI (`webui`), auth (`oidcauth`,
+  `passwordauth`, `websession`), and metrics.
 - `deploy/`: systemd unit and distroless Docker image.
 - `local-dev-sites.json`: local demo inventory, gitignored, never published.
 

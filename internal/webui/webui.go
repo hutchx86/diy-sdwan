@@ -133,7 +133,7 @@ type Server struct {
 	// Control is the running control loop, or nil when there is none (tests,
 	// CLI-only use).
 	Control ControlLoop
-	// ControlKeyEnvSet is true when DIY_ORCHESTRATOR_CONTROL_KEY wins.
+	// ControlKeyEnvSet is true when DIYSDWAN_ORCHESTRATOR_CONTROL_KEY wins.
 	ControlKeyEnvSet bool
 }
 
@@ -1503,7 +1503,7 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.ControlKeyEnvSet {
-		s.renderSettings(w, r, s.reporterView("The control key is configured by DIY_ORCHESTRATOR_CONTROL_KEY; adoption cannot override it."))
+		s.renderSettings(w, r, s.reporterView("The control key is configured by DIYSDWAN_ORCHESTRATOR_CONTROL_KEY; adoption cannot override it."))
 		return
 	}
 	if s.ControlKeyPath == "" {
@@ -1564,7 +1564,7 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) {
 	if s.ControlKeyEnvSet {
 		s.renderSettingsWithControlError(w, r, s.reporterView(""),
-			"The control key is configured by DIY_ORCHESTRATOR_CONTROL_KEY.")
+			"The control key is configured by DIYSDWAN_ORCHESTRATOR_CONTROL_KEY.")
 		return
 	}
 	if s.ControlKeyPath == "" {

@@ -55,7 +55,7 @@ type runner interface {
 }
 
 // NewManager returns a manager for the key stored at keyPath (control.json).
-// DIY_ORCHESTRATOR_CONTROL_KEY overrides the file, as in ConfigFromEnvOrFile.
+// DIYSDWAN_ORCHESTRATOR_CONTROL_KEY overrides the file, as in ConfigFromEnvOrFile.
 func NewManager(keyPath string, exec Executor, logf func(format string, args ...any)) *Manager {
 	if logf == nil {
 		logf = log.Printf

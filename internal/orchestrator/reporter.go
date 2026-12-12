@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hutchx86/diy-sdwan/internal/core"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/host"
 	"github.com/hutchx86/diy-sdwan/internal/site"
@@ -274,16 +275,16 @@ type Config struct {
 // neither the endpoint nor the key is set, so existing deployments keep
 // working. Setting one without the other is a startup error.
 func ConfigFromEnv() (Config, bool, error) {
-	endpoint := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_ENDPOINT"))
-	key := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_KEY"))
+	endpoint := strings.TrimSpace(core.Env("ENDPOINT"))
+	key := strings.TrimSpace(core.Env("KEY"))
 
 	switch {
 	case endpoint == "" && key == "":
 		return Config{}, false, nil
 	case endpoint == "":
-		return Config{}, false, errors.New("DIY_ORCHESTRATOR_ENDPOINT is required when DIY_ORCHESTRATOR_KEY is set")
+		return Config{}, false, errors.New("DIYSDWAN_ORCHESTRATOR_ENDPOINT is required when DIYSDWAN_ORCHESTRATOR_KEY is set")
 	case key == "":
-		return Config{}, false, errors.New("DIY_ORCHESTRATOR_KEY is required when DIY_ORCHESTRATOR_ENDPOINT is set")
+		return Config{}, false, errors.New("DIYSDWAN_ORCHESTRATOR_KEY is required when DIYSDWAN_ORCHESTRATOR_ENDPOINT is set")
 	}
 
 	cfg := Config{
@@ -293,22 +294,22 @@ func ConfigFromEnv() (Config, bool, error) {
 		Timeout:  defaultTimeout,
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_INTERVAL")); raw != "" {
+	if raw := strings.TrimSpace(core.Env("INTERVAL")); raw != "" {
 		secs, err := strconv.Atoi(raw)
 		if err != nil || secs <= 0 {
-			return Config{}, false, fmt.Errorf("DIY_ORCHESTRATOR_INTERVAL must be a positive number of seconds, got %q", raw)
+			return Config{}, false, fmt.Errorf("DIYSDWAN_ORCHESTRATOR_INTERVAL must be a positive number of seconds, got %q", raw)
 		}
 		cfg.Interval = time.Duration(secs) * time.Second
 	}
-	cfg.CAFile = strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CA"))
-	policy, err := ParseHTTPPolicy(os.Getenv("DIY_ORCHESTRATOR_ALLOW_HTTP"))
+	cfg.CAFile = strings.TrimSpace(core.Env("CA"))
+	policy, err := ParseHTTPPolicy(core.Env("ALLOW_HTTP"))
 	if err != nil {
-		return Config{}, false, fmt.Errorf("DIY_ORCHESTRATOR_ALLOW_HTTP: %w", err)
+		return Config{}, false, fmt.Errorf("DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP: %w", err)
 	}
 	cfg.HTTPPolicy = policy
 
 	if err := validateConfig(cfg); err != nil {
-		return Config{}, false, fmt.Errorf("DIY_ORCHESTRATOR_*: %w", err)
+		return Config{}, false, fmt.Errorf("DIYSDWAN_ORCHESTRATOR_*: %w", err)
 	}
 	return cfg, true, nil
 }

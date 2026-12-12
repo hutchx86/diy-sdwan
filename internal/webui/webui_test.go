@@ -1975,7 +1975,7 @@ func TestSettings_ReporterReadOnlyEnvironment(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"Configured by the service environment",
-		"DIY_ORCHESTRATOR_*",
+		"DIYSDWAN_ORCHESTRATOR_*",
 		"https://orchestrator.example/api/v1/report",
 	} {
 		if !strings.Contains(body, want) {

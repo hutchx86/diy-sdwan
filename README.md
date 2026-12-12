@@ -107,6 +107,7 @@ console's API.
 
 ```
 cmd/sdwand/          daemon and CLI entry point
+internal/core/       env prefix and shared settings
 internal/protocol/   console API client
 internal/orchestrator/ reporting and command control
 internal/host/       host metrics

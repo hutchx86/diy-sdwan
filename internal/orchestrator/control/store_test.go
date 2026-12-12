@@ -42,7 +42,7 @@ func TestConfigFromEnvOrFile(t *testing.T) {
 	if err := SaveKeyFile(path, "diyo_file_key"); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("DIY_ORCHESTRATOR_CONTROL_KEY", "")
+	t.Setenv("DIYSDWAN_ORCHESTRATOR_CONTROL_KEY", "")
 	cfg, on, err := ConfigFromEnvOrFile("http://127.0.0.1:8080/api/v1/report", "", orchestrator.HTTPPrivate, path)
 	if err != nil || !on {
 		t.Fatalf("file config: on=%v err=%v", on, err)
@@ -51,7 +51,7 @@ func TestConfigFromEnvOrFile(t *testing.T) {
 		t.Fatalf("config = %+v", cfg)
 	}
 
-	t.Setenv("DIY_ORCHESTRATOR_CONTROL_KEY", "diyo_env_key")
+	t.Setenv("DIYSDWAN_ORCHESTRATOR_CONTROL_KEY", "diyo_env_key")
 	cfg, on, err = ConfigFromEnvOrFile("https://orch.example/api/v1/report", "", orchestrator.HTTPNever, path)
 	if err != nil || !on {
 		t.Fatalf("env config: on=%v err=%v", on, err)

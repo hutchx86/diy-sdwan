@@ -10,11 +10,11 @@ Configure the reporter on the Settings page, or set these environment values
 
 | Variable | Meaning |
 | --- | --- |
-| `DIY_ORCHESTRATOR_ENDPOINT` | full report URL, ending in `/api/v1/report` |
-| `DIY_ORCHESTRATOR_KEY` | report key with `report:write` |
-| `DIY_ORCHESTRATOR_INTERVAL` | report period in seconds, default 30 |
-| `DIY_ORCHESTRATOR_CA` | PEM CA bundle for a private orchestrator certificate |
-| `DIY_ORCHESTRATOR_ALLOW_HTTP` | plain-HTTP policy: `never`, `private` or `any` |
+| `DIYSDWAN_ORCHESTRATOR_ENDPOINT` | full report URL, ending in `/api/v1/report` |
+| `DIYSDWAN_ORCHESTRATOR_KEY` | report key with `report:write` |
+| `DIYSDWAN_ORCHESTRATOR_INTERVAL` | report period in seconds, default 30 |
+| `DIYSDWAN_ORCHESTRATOR_CA` | PEM CA bundle for a private orchestrator certificate |
+| `DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP` | plain-HTTP policy: `never`, `private` or `any` |
 
 The Settings form stores the endpoint, interval, CA and key in `reporter.json`
 next to the inventory, mode 0600. Saving restarts the reporter without a daemon
@@ -37,7 +37,7 @@ before each request; the control loop uses the same policy.
 ## Control loop
 
 The control loop is enabled by a separate key with `control:execute`. Set it in
-the Settings page or with `DIY_ORCHESTRATOR_CONTROL_KEY`. The Settings page
+the Settings page or with `DIYSDWAN_ORCHESTRATOR_CONTROL_KEY`. The Settings page
 stores it in `control.json` next to the inventory, mode 0600. To create it by
 hand, copy `deploy/control.example.json`, `chmod 600` it and fill in `key`.
 Group- or world-readable files are refused.

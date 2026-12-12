@@ -12,7 +12,7 @@
   {{if .Error}}<div class="banner fail">{{.Error}}</div>{{end}}
   {{if .LastError}}<div class="banner fail">Last report: {{.LastError}}</div>{{end}}
   {{if .ReadOnly}}
-    <p class="hint">Configured by the service environment (<code>DIY_ORCHESTRATOR_*</code>). Change it there and restart; the web UI cannot override it.</p>
+    <p class="hint">Configured by the service environment (<code>DIYSDWAN_ORCHESTRATOR_*</code>). Change it there and restart; the web UI cannot override it.</p>
     <dl>
       <dt>Status</dt><dd>{{if .Enabled}}enabled{{else}}disabled{{end}}</dd>
       <dt>Endpoint</dt><dd>{{if .Endpoint}}<code>{{.Endpoint}}</code>{{else}}<span class="muted">none</span>{{end}}</dd>
@@ -99,7 +99,7 @@
   <p class="hint">The control key lets this daemon poll the orchestrator for actions. It is stored in <code>control.json</code> with mode 0600, is never shown again and is not included in a backup bundle. The report endpoint supplies the control URL.</p>
   {{if .ControlKeyError}}<div class="banner fail">{{.ControlKeyError}}</div>{{end}}
   {{if .ControlKeyManagedByEnv}}
-    <p class="hint">Configured by <code>DIY_ORCHESTRATOR_CONTROL_KEY</code>; change it there and restart.</p>
+    <p class="hint">Configured by <code>DIYSDWAN_ORCHESTRATOR_CONTROL_KEY</code>; change it there and restart.</p>
     <dl><dt>Control key</dt><dd>set by environment</dd></dl>
   {{else}}
     <form method="post" action="/settings/control"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">

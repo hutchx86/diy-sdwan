@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hutchx86/diy-sdwan/internal/core"
 	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
@@ -95,20 +96,20 @@ type Executor interface {
 	ExecuteControl(ctx context.Context, action string, params map[string]any) (any, error)
 }
 
-// ConfigFromEnv reads DIY_ORCHESTRATOR_CONTROL_KEY and derives the API base
+// ConfigFromEnv reads DIYSDWAN_ORCHESTRATOR_CONTROL_KEY and derives the API base
 // from the reporter endpoint. It returns on=false when the key is unset, so
 // existing deployments keep monitoring without control.
 func ConfigFromEnv(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy) (Config, bool, error) {
-	return configForKey(reportEndpoint, caFile, policy, strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY")))
+	return configForKey(reportEndpoint, caFile, policy, strings.TrimSpace(core.Env("CONTROL_KEY")))
 }
 
-// ConfigFromEnvOrFile prefers DIY_ORCHESTRATOR_CONTROL_KEY and otherwise reads
+// ConfigFromEnvOrFile prefers DIYSDWAN_ORCHESTRATOR_CONTROL_KEY and otherwise reads
 // control.json, which the settings page writes. A missing file means control
 // is off. policy is the reporter's plain-http policy: the control loop talks
 // to the same orchestrator and carries a more powerful key, so it never
 // accepts a scheme the reporter would refuse.
 func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy, keyPath string) (Config, bool, error) {
-	key := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY"))
+	key := strings.TrimSpace(core.Env("CONTROL_KEY"))
 	if key == "" {
 		var err error
 		key, err = LoadKeyFile(keyPath)
@@ -380,7 +381,7 @@ func (c *Client) Run(ctx context.Context) {
 		cmd, err := c.next(ctx)
 		if err != nil {
 			if errors.Is(err, errUnauthorized) {
-				c.logf("control: unauthorized; check DIY_ORCHESTRATOR_CONTROL_KEY")
+				c.logf("control: unauthorized; check DIYSDWAN_ORCHESTRATOR_CONTROL_KEY")
 				c.setStatus("unauthorized; check the control key")
 				if !c.sleep(ctx, unauthorizedBackoff) {
 					return
