@@ -11,6 +11,7 @@
 
 ## Reference
 
+- [Architecture](reference/architecture.md): core, protocol, domain and orchestration roles.
 - [Configuration and CLI](reference/configuration.md): positional commands, flags, environment variables, defaults and state files.
 
 ## Explanation
