@@ -222,6 +222,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /sites/{id}/delete", s.handleDeleteSite)
 	mux.HandleFunc("GET /settings", s.handleSettingsForm)
 	mux.HandleFunc("POST /settings/reporter", s.handleUpdateReporter)
+	mux.HandleFunc("POST /settings/adopt", s.handleAdopt)
 	mux.HandleFunc("POST /settings/reporter/retry", s.handleRetryReporter)
 	mux.HandleFunc("POST /settings/control", s.handleUpdateControlKey)
 	mux.HandleFunc("POST /theme", s.handleSetTheme)
@@ -1483,6 +1484,76 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		view.HTTPPolicy = policy.String()
 		s.renderSettings(w, r, view)
 		return
+	}
+	s.reconfigureControl()
+	http.Redirect(w, r, "/settings", http.StatusFound)
+}
+
+// handleAdopt redeems a one-time orchestrator token and stores the returned
+// reporter and control keys. The token is consumed before local persistence,
+// so a local write failure is reported explicitly and is never retried.
+func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
+	if s.Reporter == nil {
+		http.Error(w, "orchestrator reporter is not available in this configuration", http.StatusServiceUnavailable)
+		return
+	}
+	status := s.Reporter.Status()
+	if status.ReadOnly {
+		s.renderSettings(w, r, s.reporterView("The reporter is configured by the service environment; adoption cannot override it."))
+		return
+	}
+	if s.ControlKeyEnvSet {
+		s.renderSettings(w, r, s.reporterView("The control key is configured by DIY_ORCHESTRATOR_CONTROL_KEY; adoption cannot override it."))
+		return
+	}
+	if s.ControlKeyPath == "" {
+		http.Error(w, "control key storage is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	policy, err := reporter.ParseHTTPPolicy(r.FormValue("allowHTTP"))
+	if err != nil {
+		s.renderSettings(w, r, s.reporterView(err.Error()))
+		return
+	}
+	endpoint := strings.TrimSpace(r.FormValue("endpoint"))
+	token := strings.TrimSpace(r.FormValue("token"))
+	caFile := strings.TrimSpace(r.FormValue("caFile"))
+	enrolled, err := reporter.RedeemEnrollment(r.Context(), endpoint, token, caFile, policy, 10*time.Second)
+	if err != nil {
+		view := s.reporterView(err.Error())
+		view.Endpoint = endpoint
+		view.CAFile = caFile
+		view.HTTPPolicy = policy.String()
+		s.renderSettings(w, r, view)
+		return
+	}
+	interval := time.Duration(enrolled.IntervalSeconds) * time.Second
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	if err := s.Reporter.Update(reporter.Config{
+		Endpoint:   enrolled.ReportEndpoint,
+		Key:        enrolled.ReportKey,
+		Interval:   interval,
+		CAFile:     caFile,
+		HTTPPolicy: policy,
+	}); err != nil {
+		s.renderSettings(w, r, s.reporterView("The token was redeemed but the report key could not be saved: "+err.Error()))
+		return
+	}
+	if enrolled.ControlKey != "" {
+		if err := control.CheckKey(s.Reporter.Status(), enrolled.ControlKey); err != nil {
+			s.renderSettings(w, r, s.reporterView("The report key was saved, but the control key is unusable: "+err.Error()))
+			return
+		}
+		if err := control.SaveKeyFile(s.ControlKeyPath, enrolled.ControlKey); err != nil {
+			s.renderSettings(w, r, s.reporterView("The report key was saved, but the control key could not be stored: "+err.Error()))
+			return
+		}
 	}
 	s.reconfigureControl()
 	http.Redirect(w, r, "/settings", http.StatusFound)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -175,6 +176,48 @@ func TestHistorySurvivesRestart(t *testing.T) {
 	if again.history["cmd-1"] != "succeeded" {
 		t.Fatalf("history = %#v", again.history)
 	}
+}
+
+// History is what stops a redelivered command from running twice, so when it
+// is full the oldest entry has to go, also after a restart.
+func TestHistoryDropsOldestFirst(t *testing.T) {
+	path := t.TempDir() + "/control-history.json"
+	cfg := Config{Endpoint: "https://orch.example", Key: "diyo_test_key", HistoryPath: path}
+	open := func() *Client {
+		t.Helper()
+		c, err := New(cfg, &fakeExecutor{}, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	save := func(c *Client, n int) {
+		t.Helper()
+		if err := c.saveStatus(fmt.Sprintf("cmd-%d", n), "succeeded"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(c *Client, first, last int) {
+		t.Helper()
+		if len(c.history) != last-first+1 {
+			t.Fatalf("history holds %d entries, want %d", len(c.history), last-first+1)
+		}
+		for n := first; n <= last; n++ {
+			if _, ok := c.history[fmt.Sprintf("cmd-%d", n)]; !ok {
+				t.Fatalf("cmd-%d was dropped; want cmd-%d to cmd-%d kept", n, first, last)
+			}
+		}
+	}
+
+	c := open()
+	for n := 1; n <= 205; n++ {
+		save(c, n)
+	}
+	check(c, 6, 205)
+
+	again := open()
+	save(again, 206)
+	check(again, 7, 206)
 }
 
 func TestParseRetryAfter(t *testing.T) {

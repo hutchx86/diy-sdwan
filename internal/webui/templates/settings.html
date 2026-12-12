@@ -62,6 +62,38 @@
 </section>
 {{end}}
 
+{{with .Reporter}}{{if not .ReadOnly}}
+<section class="panel">
+  <div class="panel-head"><h2>Adopt with one-time token</h2><span class="right">single use</span></div>
+  <p class="hint">Paste the <code>diyoe_</code> token from the orchestrator deployment page. This exchanges it once for the report and control keys and stores them locally. The manual forms below remain available.</p>
+  <form method="post" action="/settings/adopt"><input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    <div class="form-grid">
+      <div class="field wide">
+        <label for="adopt-endpoint">Orchestrator report endpoint</label>
+        <input id="adopt-endpoint" name="endpoint" value="{{.Endpoint}}" placeholder="https://orchestrator.example/api/v1/report">
+      </div>
+      <div class="field wide">
+        <label for="adopt-token">Adoption token</label>
+        <input id="adopt-token" type="password" name="token" autocomplete="off" placeholder="diyoe_...">
+      </div>
+      <div class="field">
+        <label for="adopt-http">Plain HTTP</label>
+        <select id="adopt-http" name="allowHTTP">
+          <option value="never" {{if eq .HTTPPolicy "never"}}selected{{end}}>never (HTTPS only)</option>
+          <option value="private" {{if eq .HTTPPolicy "private"}}selected{{end}}>localhost and private/loopback IPs only</option>
+          <option value="any" {{if eq .HTTPPolicy "any"}}selected{{end}}>any host (insecure)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="adopt-ca">CA bundle (optional)</label>
+        <input id="adopt-ca" name="caFile" value="{{.CAFile}}" placeholder="/etc/sdwand/orchestrator-ca.pem">
+      </div>
+    </div>
+    <div class="actions"><button type="submit" class="primary">Adopt token</button></div>
+  </form>
+</section>
+{{end}}{{end}}
+
 <section class="panel">
   <div class="panel-head"><h2>Orchestrator control</h2><span class="right">{{if .ControlKeySet}}key set{{else}}no key{{end}}</span></div>
   <p class="hint">The control key lets this daemon poll the orchestrator for actions. It is stored in <code>control.json</code> with mode 0600, is never shown again and is not included in a backup bundle. The report endpoint supplies the control URL.</p>

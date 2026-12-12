@@ -144,6 +144,8 @@ func TestExtractCommand(t *testing.T) {
 		{"double dash", []string{"-inventory", "x", "--", "serve"}, "serve", []string{"-inventory", "x", "--"}},
 		{"double dash protects a flag-like positional", []string{"sync-routes", "--", "-all"}, "sync-routes", []string{"--", "-all"}},
 		{"double dash before the command protects a flag-like positional", []string{"--", "sync-routes", "-all"}, "sync-routes", []string{"--", "-all"}},
+		{"-all is an argument, not a flag", []string{"sync-routes", "-all"}, "sync-routes", []string{"--", "-all"}},
+		{"flags after -all still parse", []string{"sync-firewall", "-all", "-inventory", "x"}, "sync-firewall", []string{"-inventory", "x", "--", "-all"}},
 		{"no command", []string{"-inventory", "x"}, "", []string{"-inventory", "x"}},
 	}
 	for _, tc := range cases {
