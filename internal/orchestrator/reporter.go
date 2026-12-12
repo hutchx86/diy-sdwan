@@ -3,7 +3,7 @@
 // per-project report key, and the project posts to it on a timer. The key
 // comes from the environment and is never logged, stored in the inventory,
 // or placed in a URL.
-package reporter
+package orchestrator
 
 import (
 	"bytes"
@@ -28,7 +28,7 @@ import (
 	"time"
 
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
-	"github.com/hutchx86/diy-sdwan/internal/hoststats"
+	"github.com/hutchx86/diy-sdwan/internal/host"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
 	"github.com/hutchx86/diy-sdwan/internal/wgstats"
@@ -155,7 +155,7 @@ type Input struct {
 	// Empty or absent means the reporter did not check the console cert.
 	CertStatus map[string]string
 	// Host is the local CPU, memory, storage and temperature sample.
-	Host hoststats.Snapshot
+	Host host.Snapshot
 }
 
 // Build turns a snapshot of the daemon's state into a diy.info/v1 report.

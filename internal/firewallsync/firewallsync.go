@@ -19,8 +19,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hutchx86/diy-sdwan/internal/protocol/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/site"
-	"github.com/hutchx86/diy-sdwan/internal/unifi"
 )
 
 // managedNamePrefix tags every policy this daemon creates, so

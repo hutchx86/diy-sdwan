@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
 type fakeExecutor struct {
@@ -236,19 +236,19 @@ func TestParseRetryAfter(t *testing.T) {
 func TestControlBase(t *testing.T) {
 	cases := []struct {
 		in      string
-		policy  reporter.HTTPPolicy
+		policy  orchestrator.HTTPPolicy
 		want    string
 		wantErr bool
 	}{
-		{"https://orch.example/api/v1/report", reporter.HTTPNever, "https://orch.example", false},
-		{"https://orch.example/prefix/api/v1/report", reporter.HTTPNever, "https://orch.example/prefix", false},
-		{"http://orch.example/api/v1/report", reporter.HTTPNever, "", true},
-		{"http://orch.example/api/v1/report", reporter.HTTPPrivate, "", true},
-		{"http://10.100.0.2:8080/api/v1/report", reporter.HTTPPrivate, "http://10.100.0.2:8080", false},
-		{"http://orch.example/api/v1/report", reporter.HTTPAny, "http://orch.example", false},
-		{"https://orch.example/api/v1/report?x=1", reporter.HTTPNever, "https://orch.example", false},
-		{"https://orch.example/other", reporter.HTTPNever, "", true},
-		{"", reporter.HTTPNever, "", true},
+		{"https://orch.example/api/v1/report", orchestrator.HTTPNever, "https://orch.example", false},
+		{"https://orch.example/prefix/api/v1/report", orchestrator.HTTPNever, "https://orch.example/prefix", false},
+		{"http://orch.example/api/v1/report", orchestrator.HTTPNever, "", true},
+		{"http://orch.example/api/v1/report", orchestrator.HTTPPrivate, "", true},
+		{"http://10.100.0.2:8080/api/v1/report", orchestrator.HTTPPrivate, "http://10.100.0.2:8080", false},
+		{"http://orch.example/api/v1/report", orchestrator.HTTPAny, "http://orch.example", false},
+		{"https://orch.example/api/v1/report?x=1", orchestrator.HTTPNever, "https://orch.example", false},
+		{"https://orch.example/other", orchestrator.HTTPNever, "", true},
+		{"", orchestrator.HTTPNever, "", true},
 	}
 	for _, tc := range cases {
 		got, err := controlBase(tc.in, tc.policy)

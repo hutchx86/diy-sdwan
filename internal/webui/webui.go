@@ -22,11 +22,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator/control"
 	"github.com/hutchx86/diy-sdwan/internal/routesync"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
@@ -63,10 +63,10 @@ func parsePage(file string) *template.Template {
 var errSiteNotFound = errors.New("site not found")
 
 // Reporter is the settings page's handle on the orchestrator reporter. The
-// production implementation is *reporter.Manager; tests use a fake.
+// production implementation is *orchestrator.Manager; tests use a fake.
 type Reporter interface {
-	Status() reporter.Status
-	Update(reporter.Config) error
+	Status() orchestrator.Status
+	Update(orchestrator.Config) error
 	Disable() error
 	// ReportNow posts one report immediately; it backs the
 	// orchestrator.retry control action.
@@ -78,7 +78,7 @@ type Reporter interface {
 // every reporter or control key change, so the loop follows the settings
 // without a restart.
 type ControlLoop interface {
-	Reconfigure(reporter.Status) error
+	Reconfigure(orchestrator.Status) error
 	Status() control.LoopStatus
 }
 
@@ -1211,7 +1211,7 @@ func (s *Server) handleWGConfDownload(w http.ResponseWriter, r *http.Request) {
 
 // handlePinCert fetches the site's console certificate and stores its
 // SHA-256 fingerprint in the inventory, so later connections verify it (see
-// internal/unifi's TLS support). Trust-on-first-use, the fetch itself isn't
+// internal/protocol/unifi's TLS support). Trust-on-first-use, the fetch itself isn't
 // authenticated. Errors are surfaced back on the site page rather than as a
 // bare HTTP error, so the operator keeps their context.
 func (s *Server) handlePinCert(w http.ResponseWriter, r *http.Request) {
@@ -1463,8 +1463,8 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		interval = n
 	}
 
-	policy, policyErr := reporter.ParseHTTPPolicy(r.FormValue("allowHTTP"))
-	cfg := reporter.Config{
+	policy, policyErr := orchestrator.ParseHTTPPolicy(r.FormValue("allowHTTP"))
+	cfg := orchestrator.Config{
 		Endpoint:   strings.TrimSpace(r.FormValue("endpoint")),
 		Key:        strings.TrimSpace(r.FormValue("key")),
 		Interval:   time.Duration(interval) * time.Second,
@@ -1514,7 +1514,7 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	policy, err := reporter.ParseHTTPPolicy(r.FormValue("allowHTTP"))
+	policy, err := orchestrator.ParseHTTPPolicy(r.FormValue("allowHTTP"))
 	if err != nil {
 		s.renderSettings(w, r, s.reporterView(err.Error()))
 		return
@@ -1522,7 +1522,7 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 	endpoint := strings.TrimSpace(r.FormValue("endpoint"))
 	token := strings.TrimSpace(r.FormValue("token"))
 	caFile := strings.TrimSpace(r.FormValue("caFile"))
-	enrolled, err := reporter.RedeemEnrollment(r.Context(), endpoint, token, caFile, policy, 10*time.Second)
+	enrolled, err := orchestrator.RedeemEnrollment(r.Context(), endpoint, token, caFile, policy, 10*time.Second)
 	if err != nil {
 		view := s.reporterView(err.Error())
 		view.Endpoint = endpoint
@@ -1535,7 +1535,7 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	if err := s.Reporter.Update(reporter.Config{
+	if err := s.Reporter.Update(orchestrator.Config{
 		Endpoint:   enrolled.ReportEndpoint,
 		Key:        enrolled.ReportKey,
 		Interval:   interval,

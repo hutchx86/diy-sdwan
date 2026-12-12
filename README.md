@@ -107,8 +107,11 @@ console's API.
 
 ```
 cmd/sdwand/          daemon and CLI entry point
-internal/            inventory, sync, firewall, web UI, auth, metrics
-packaging/           systemd unit, distroless Docker image, config examples
+internal/protocol/   console API client
+internal/orchestrator/ reporting and command control
+internal/host/       host metrics
+internal/            inventory, sync, firewall, web UI, auth
+deploy/              systemd unit, distroless Docker image, config examples
 docs/                published documentation; start at docs/README.md
 docs/images/         topology diagram
 .github/workflows/   CI (gofmt, go vet, go test -race)

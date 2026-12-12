@@ -3,7 +3,7 @@
 // It never touches a remote host.
 //
 // It requires wireguard-tools and CAP_NET_ADMIN or root. See
-// packaging/systemd/sdwand.service for the unit configuration.
+// deploy/systemd/sdwand.service for the unit configuration.
 package hubwg
 
 import (

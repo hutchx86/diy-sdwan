@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
 type nopExecutor struct{}
@@ -72,7 +72,7 @@ func TestManagerConfigErrorIsNotFatal(t *testing.T) {
 	}
 	// A key with no report endpoint (for example a reporter.json that failed
 	// validation) must leave the loop off with an error, not panic or exit.
-	err := m.Start(context.Background(), reporter.Status{})
+	err := m.Start(context.Background(), orchestrator.Status{})
 	if err == nil {
 		t.Fatal("Start accepted a key without an endpoint")
 	}
@@ -90,7 +90,7 @@ func TestManagerLooseKeyFileIsNotFatal(t *testing.T) {
 	if err := os.Chmod(keyPath, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st := reporter.Status{Endpoint: "https://orch.example/api/v1/report"}
+	st := orchestrator.Status{Endpoint: "https://orch.example/api/v1/report"}
 	if err := m.Start(context.Background(), st); err == nil {
 		t.Fatal("Start accepted a group-readable key file")
 	}
@@ -104,7 +104,7 @@ func TestManagerFollowsReporterAndKeyChanges(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	st := reporter.Status{Endpoint: "https://one.example/api/v1/report"}
+	st := orchestrator.Status{Endpoint: "https://one.example/api/v1/report"}
 	if err := m.Start(ctx, st); err != nil {
 		t.Fatalf("Start without a key: %v", err)
 	}
@@ -134,10 +134,10 @@ func TestManagerFollowsReporterAndKeyChanges(t *testing.T) {
 
 	// Two endpoint changes in a row: the loops must never overlap, even
 	// though the middle one is cancelled before it starts.
-	if err := m.Reconfigure(reporter.Status{Endpoint: "https://two.example/api/v1/report"}); err != nil {
+	if err := m.Reconfigure(orchestrator.Status{Endpoint: "https://two.example/api/v1/report"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Reconfigure(reporter.Status{Endpoint: "https://three.example/api/v1/report"}); err != nil {
+	if err := m.Reconfigure(orchestrator.Status{Endpoint: "https://three.example/api/v1/report"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := waitStarted(t, started); got != "https://three.example" {
@@ -148,7 +148,7 @@ func TestManagerFollowsReporterAndKeyChanges(t *testing.T) {
 	}
 
 	// A plain-http endpoint without the policy turns the loop off.
-	if err := m.Reconfigure(reporter.Status{Endpoint: "http://three.example/api/v1/report"}); err == nil {
+	if err := m.Reconfigure(orchestrator.Status{Endpoint: "http://three.example/api/v1/report"}); err == nil {
 		t.Fatal("http endpoint accepted without a policy")
 	}
 	if st := m.Status(); st.Running || st.Error == "" {
@@ -167,11 +167,11 @@ func TestManagerFollowsReporterAndKeyChanges(t *testing.T) {
 }
 
 func TestCheckKeyAppliesHTTPPolicy(t *testing.T) {
-	st := reporter.Status{Endpoint: "http://10.0.0.5/api/v1/report"}
+	st := orchestrator.Status{Endpoint: "http://10.0.0.5/api/v1/report"}
 	if err := CheckKey(st, "diyo_id_secret"); err == nil {
 		t.Fatal("http endpoint accepted without a policy")
 	}
-	st.HTTPPolicy = reporter.HTTPPrivate
+	st.HTTPPolicy = orchestrator.HTTPPrivate
 	if err := CheckKey(st, "diyo_id_secret"); err != nil {
 		t.Fatalf("private policy: %v", err)
 	}

@@ -1,7 +1,7 @@
 # Builds the exact same sdwand binary the systemd unit
-# (packaging/systemd/sdwand.service) runs directly on bare Debian, # this image is just a second way to run it, not a different build of it.
+# (deploy/systemd/sdwand.service) runs directly on bare Debian, # this image is just a second way to run it, not a different build of it.
 # Build from the repository root:
-#   docker build -f packaging/docker/Dockerfile -t sdwand .
+#   docker build -f deploy/docker/Dockerfile -t sdwand .
 
 FROM golang:1.26-bookworm AS build
 WORKDIR /src

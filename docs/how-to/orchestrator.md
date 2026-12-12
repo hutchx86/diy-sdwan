@@ -39,7 +39,7 @@ before each request; the control loop uses the same policy.
 The control loop is enabled by a separate key with `control:execute`. Set it in
 the Settings page or with `DIY_ORCHESTRATOR_CONTROL_KEY`. The Settings page
 stores it in `control.json` next to the inventory, mode 0600. To create it by
-hand, copy `packaging/control.example.json`, `chmod 600` it and fill in `key`.
+hand, copy `deploy/control.example.json`, `chmod 600` it and fill in `key`.
 Group- or world-readable files are refused.
 
 The loop long-polls `GET /api/v1/commands?wait=25s` and sleeps its 5-second

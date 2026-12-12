@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
 const (
@@ -98,7 +98,7 @@ type Executor interface {
 // ConfigFromEnv reads DIY_ORCHESTRATOR_CONTROL_KEY and derives the API base
 // from the reporter endpoint. It returns on=false when the key is unset, so
 // existing deployments keep monitoring without control.
-func ConfigFromEnv(reportEndpoint, caFile string, policy reporter.HTTPPolicy) (Config, bool, error) {
+func ConfigFromEnv(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy) (Config, bool, error) {
 	return configForKey(reportEndpoint, caFile, policy, strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY")))
 }
 
@@ -107,7 +107,7 @@ func ConfigFromEnv(reportEndpoint, caFile string, policy reporter.HTTPPolicy) (C
 // is off. policy is the reporter's plain-http policy: the control loop talks
 // to the same orchestrator and carries a more powerful key, so it never
 // accepts a scheme the reporter would refuse.
-func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy reporter.HTTPPolicy, keyPath string) (Config, bool, error) {
+func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy, keyPath string) (Config, bool, error) {
 	key := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY"))
 	if key == "" {
 		var err error
@@ -119,7 +119,7 @@ func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy reporter.HTTPPoli
 	return configForKey(reportEndpoint, caFile, policy, key)
 }
 
-func configForKey(reportEndpoint, caFile string, policy reporter.HTTPPolicy, key string) (Config, bool, error) {
+func configForKey(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy, key string) (Config, bool, error) {
 	if key == "" {
 		return Config{}, false, nil
 	}
@@ -144,7 +144,7 @@ func configForKey(reportEndpoint, caFile string, policy reporter.HTTPPolicy, key
 // controlBase turns a full /api/v1/report URL into the API base. The
 // report endpoint is the only orchestrator URL the operator configures, so
 // the control loop reuses its scheme, host and path prefix.
-func controlBase(reportEndpoint string, policy reporter.HTTPPolicy) (string, error) {
+func controlBase(reportEndpoint string, policy orchestrator.HTTPPolicy) (string, error) {
 	raw := strings.TrimSpace(reportEndpoint)
 	if raw == "" {
 		return "", errors.New("a control key is set but no orchestrator report endpoint is configured")
@@ -156,7 +156,7 @@ func controlBase(reportEndpoint string, policy reporter.HTTPPolicy) (string, err
 	if u.Host == "" {
 		return "", errors.New("orchestrator endpoint must include a host")
 	}
-	if err := reporter.CheckEndpointScheme(u, policy); err != nil {
+	if err := orchestrator.CheckEndpointScheme(u, policy); err != nil {
 		return "", fmt.Errorf("orchestrator endpoint: %w", err)
 	}
 	if u.User != nil {
@@ -237,7 +237,7 @@ func New(cfg Config, exec Executor, logf func(format string, args ...any)) (*Cli
 	hc := cfg.httpClient
 	if hc == nil {
 		var err error
-		hc, err = reporter.NewHTTPClient(cfg.Endpoint, cfg.CAFile, cfg.Timeout)
+		hc, err = orchestrator.NewHTTPClient(cfg.Endpoint, cfg.CAFile, cfg.Timeout)
 		if err != nil {
 			return nil, err
 		}

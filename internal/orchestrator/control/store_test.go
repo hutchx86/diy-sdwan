@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
 func TestKeyFileRoundTrip(t *testing.T) {
@@ -43,7 +43,7 @@ func TestConfigFromEnvOrFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DIY_ORCHESTRATOR_CONTROL_KEY", "")
-	cfg, on, err := ConfigFromEnvOrFile("http://127.0.0.1:8080/api/v1/report", "", reporter.HTTPPrivate, path)
+	cfg, on, err := ConfigFromEnvOrFile("http://127.0.0.1:8080/api/v1/report", "", orchestrator.HTTPPrivate, path)
 	if err != nil || !on {
 		t.Fatalf("file config: on=%v err=%v", on, err)
 	}
@@ -52,7 +52,7 @@ func TestConfigFromEnvOrFile(t *testing.T) {
 	}
 
 	t.Setenv("DIY_ORCHESTRATOR_CONTROL_KEY", "diyo_env_key")
-	cfg, on, err = ConfigFromEnvOrFile("https://orch.example/api/v1/report", "", reporter.HTTPNever, path)
+	cfg, on, err = ConfigFromEnvOrFile("https://orch.example/api/v1/report", "", orchestrator.HTTPNever, path)
 	if err != nil || !on {
 		t.Fatalf("env config: on=%v err=%v", on, err)
 	}
@@ -60,7 +60,7 @@ func TestConfigFromEnvOrFile(t *testing.T) {
 		t.Fatalf("env should win, got %q", cfg.Key)
 	}
 
-	if _, _, err := ConfigFromEnvOrFile("http://orch.example/api/v1/report", "", reporter.HTTPNever, path); err == nil {
+	if _, _, err := ConfigFromEnvOrFile("http://orch.example/api/v1/report", "", orchestrator.HTTPNever, path); err == nil {
 		t.Fatal("control accepted a plain-http endpoint without an http policy")
 	}
 }
@@ -81,7 +81,7 @@ func TestLoadKeyFileRejectsLoosePermissions(t *testing.T) {
 // The shipped example must parse, carry no key, and so leave control off if
 // copied into place unchanged.
 func TestExampleKeyFileIsEmpty(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "packaging", "control.example.json"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "deploy", "control.example.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

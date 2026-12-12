@@ -18,15 +18,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator/control"
+	"github.com/hutchx86/diy-sdwan/internal/protocol/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/routesync"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
-	"github.com/hutchx86/diy-sdwan/internal/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/websession"
 )
 
@@ -1888,24 +1888,24 @@ func TestSettings_NoTopologySelector(t *testing.T) {
 }
 
 type fakeReporter struct {
-	status   reporter.Status
-	updated  *reporter.Config
+	status   orchestrator.Status
+	updated  *orchestrator.Config
 	disabled bool
 	err      error
 	retried  int
 }
 
-func (f *fakeReporter) Status() reporter.Status { return f.status }
+func (f *fakeReporter) Status() orchestrator.Status { return f.status }
 
 func (f *fakeReporter) ReportNow() { f.retried++ }
 
-func (f *fakeReporter) Update(cfg reporter.Config) error {
+func (f *fakeReporter) Update(cfg orchestrator.Config) error {
 	if f.err != nil {
 		return f.err
 	}
 	f.updated = &cfg
 	f.status.Enabled = true
-	f.status.Source = reporter.SourceUI
+	f.status.Source = orchestrator.SourceUI
 	f.status.Endpoint = cfg.Endpoint
 	f.status.Interval = cfg.Interval
 	f.status.HTTPPolicy = cfg.HTTPPolicy
@@ -1928,9 +1928,9 @@ func (f *fakeReporter) Disable() error {
 
 func TestSettings_ShowsReporterForm(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled:  true,
-		Source:   reporter.SourceUI,
+		Source:   orchestrator.SourceUI,
 		Endpoint: "https://orchestrator.example/api/v1/report",
 		Interval: 30 * time.Second,
 		KeySet:   true,
@@ -1961,9 +1961,9 @@ func TestSettings_ShowsReporterForm(t *testing.T) {
 
 func TestSettings_ReporterReadOnlyEnvironment(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled:  true,
-		Source:   reporter.SourceEnvironment,
+		Source:   orchestrator.SourceEnvironment,
 		Endpoint: "https://orchestrator.example/api/v1/report",
 		Interval: 30 * time.Second,
 		KeySet:   true,
@@ -2096,7 +2096,7 @@ func TestSettings_ReporterPassesHTTPPolicy(t *testing.T) {
 	if rec := post(srv, "private"); rec.Code != http.StatusFound {
 		t.Fatalf("status = %d, want 302", rec.Code)
 	}
-	if fake.updated == nil || fake.updated.HTTPPolicy != reporter.HTTPPrivate {
+	if fake.updated == nil || fake.updated.HTTPPolicy != orchestrator.HTTPPrivate {
 		t.Fatalf("reporter got %+v, want the private http policy", fake.updated)
 	}
 
@@ -2112,7 +2112,7 @@ func TestSettings_ReporterPassesHTTPPolicy(t *testing.T) {
 
 func TestSettings_DisablesReporter(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
-	fake := &fakeReporter{status: reporter.Status{Enabled: true, KeySet: true}}
+	fake := &fakeReporter{status: orchestrator.Status{Enabled: true, KeySet: true}}
 	srv.Reporter = fake
 
 	req := httptest.NewRequest(http.MethodPost, "/settings/reporter", strings.NewReader(url.Values{}.Encode()))
@@ -2159,7 +2159,7 @@ func TestSettings_ReporterErrorDoesNotEchoKey(t *testing.T) {
 func TestSettings_SavesControlKey(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
 	}}
 	form := url.Values{"controlKey": {"diyo_test_key"}}
@@ -2822,11 +2822,11 @@ func TestRender_IncludesSessionCSRFToken(t *testing.T) {
 }
 
 type fakeControl struct {
-	calls []reporter.Status
+	calls []orchestrator.Status
 	loop  control.LoopStatus
 }
 
-func (f *fakeControl) Reconfigure(st reporter.Status) error {
+func (f *fakeControl) Reconfigure(st orchestrator.Status) error {
 	f.calls = append(f.calls, st)
 	return nil
 }
@@ -2849,7 +2849,7 @@ func TestSettings_RefusesControlKeyTheLoopCannotUse(t *testing.T) {
 	srv.Control = ctl
 	// The fake reporter allows what the real one would refuse, standing in
 	// for a reporter configured before the http policy existed.
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled: true, Endpoint: "http://orchestrator.example/api/v1/report",
 	}}
 	rec := postSettings(t, srv, "/settings/control", url.Values{"controlKey": {"diyo_test_key"}})
@@ -2869,7 +2869,7 @@ func TestSettings_ReconfiguresControlLoop(t *testing.T) {
 	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
 	ctl := &fakeControl{loop: control.LoopStatus{Error: "control: loop broke"}}
 	srv.Control = ctl
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
 	}}
 

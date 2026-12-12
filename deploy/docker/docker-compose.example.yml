@@ -3,7 +3,7 @@ services:
   sdwand:
     build:
       context: ../..
-      dockerfile: packaging/docker/Dockerfile
+      dockerfile: deploy/docker/Dockerfile
     restart: unless-stopped
     read_only: true
     security_opt:

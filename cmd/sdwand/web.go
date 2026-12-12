@@ -19,9 +19,9 @@ import (
 	"github.com/hutchx86/diy-sdwan/internal/metrics"
 	"github.com/hutchx86/diy-sdwan/internal/oidcauth"
 	"github.com/hutchx86/diy-sdwan/internal/passwordauth"
+	"github.com/hutchx86/diy-sdwan/internal/protocol/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/status"
 	"github.com/hutchx86/diy-sdwan/internal/trustedproxy"
-	"github.com/hutchx86/diy-sdwan/internal/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/webui"
 	"github.com/hutchx86/diy-sdwan/internal/wgstats"
 )

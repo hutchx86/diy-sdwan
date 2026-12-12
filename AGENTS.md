@@ -17,9 +17,11 @@ claiming a change works, and report the exact command and result.
 
 - `cmd/sdwand/`: CLI and daemon entry point, one file per command group.
 - `internal/`: inventory (`site`), sync (`routesync`, `firewallsync`), hub
-  WireGuard (`hubwg`, `wgconf`), console client (`unifi`), web UI (`webui`),
-  auth (`oidcauth`, `passwordauth`, `websession`), and metrics.
-- `packaging/`: systemd unit and distroless Docker image.
+  WireGuard (`hubwg`, `wgconf`), console client (`protocol/unifi`),
+  orchestrator reporting and control (`orchestrator`), host metrics (`host`),
+  web UI (`webui`), auth (`oidcauth`, `passwordauth`, `websession`), and
+  metrics.
+- `deploy/`: systemd unit and distroless Docker image.
 - `local-dev-sites.json`: local demo inventory, gitignored, never published.
 
 Runtime state (inventory, API keys, WireGuard private keys) lives outside the

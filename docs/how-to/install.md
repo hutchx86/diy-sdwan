@@ -6,7 +6,7 @@ not been individually verified.
 
 ## systemd
 
-The base unit in `packaging/systemd/sdwand.service` runs as the `sdwand` user
+The base unit in `deploy/systemd/sdwand.service` runs as the `sdwand` user
 and is headless. It expects:
 
 - `/etc/sdwand/sites.json`, the inventory.

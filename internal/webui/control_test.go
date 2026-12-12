@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 )
 
@@ -170,7 +170,7 @@ func TestControlRetryActionUsesTheReporter(t *testing.T) {
 		t.Fatalf("retry advertised without a reporter: %s", caps)
 	}
 
-	rep := &fakeReporter{status: reporter.Status{Enabled: true}}
+	rep := &fakeReporter{status: orchestrator.Status{Enabled: true}}
 	srv.Reporter = rep
 	caps = strings.Join(srv.ControlCapabilities(), " ")
 	if !strings.Contains(caps, "orchestrator.retry") {
