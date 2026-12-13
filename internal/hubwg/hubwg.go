@@ -290,7 +290,10 @@ func (c *HashCache) GenerateAndApply(ctx context.Context, applier Applier, forwa
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	newHash, applied, err := GenerateAndApply(ctx, applier, forwardRun, dropInPath, inv, hub, c.hash)
-	if err == nil && applied {
+	if err != nil {
+		// A failed apply must not look like the cached state on the next sync.
+		c.hash = [32]byte{}
+	} else if applied {
 		c.hash = newHash
 	}
 	return applied, err

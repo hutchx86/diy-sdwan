@@ -1545,6 +1545,10 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 		s.renderSettings(w, r, s.reporterView("The token was redeemed but the report key could not be saved: "+err.Error()))
 		return
 	}
+	// The reporter now points at the new endpoint. Reconfigure the control loop
+	// on every path, even if the returned control key cannot be stored, so it
+	// cannot keep polling the previous orchestrator.
+	defer s.reconfigureControl()
 	if enrolled.ControlKey != "" {
 		if err := control.CheckKey(s.Reporter.Status(), enrolled.ControlKey); err != nil {
 			s.renderSettings(w, r, s.reporterView("The report key was saved, but the control key is unusable: "+err.Error()))
@@ -1555,7 +1559,6 @@ func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.reconfigureControl()
 	http.Redirect(w, r, "/settings", http.StatusFound)
 }
 

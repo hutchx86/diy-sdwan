@@ -1,4 +1,4 @@
-// Package reporter posts the daemon's monitoring state to a diy-orchestrator
+// Package orchestrator posts the daemon's monitoring state to a diy-orchestrator
 // as a diy.info/v1 report. The orchestrator is a push receiver: it issues a
 // per-project report key, and the project posts to it on a timer. The key
 // comes from the environment and is never logged, stored in the inventory,

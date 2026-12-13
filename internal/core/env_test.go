@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestEnvPrefersTheNewPrefix(t *testing.T) {
 	t.Setenv(Prefix+"ENDPOINT", "https://new.example/api/v1/report")
@@ -12,6 +15,13 @@ func TestEnvPrefersTheNewPrefix(t *testing.T) {
 }
 
 func TestEnvFallsBackToTheLegacyPrefix(t *testing.T) {
+	old, ok := os.LookupEnv(Prefix + "KEY")
+	os.Unsetenv(Prefix + "KEY")
+	t.Cleanup(func() {
+		if ok {
+			os.Setenv(Prefix+"KEY", old)
+		}
+	})
 	t.Setenv(LegacyPrefix+"KEY", "diyo_legacy")
 
 	if got := Env("KEY"); got != "diyo_legacy" {

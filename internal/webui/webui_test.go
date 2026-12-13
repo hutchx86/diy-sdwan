@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -2072,6 +2073,48 @@ func TestSettings_AdoptsTokenAndSavesBothKeys(t *testing.T) {
 	}
 	if len(ctl.calls) != 1 {
 		t.Fatalf("control loop reconfigured %d times, want 1", len(ctl.calls))
+	}
+}
+
+func TestSettings_AdoptReconfiguresControlWhenKeySaveFails(t *testing.T) {
+	enroll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"schema":"diy.enroll/v1",
+			"project":{"id":"p1","name":"sdwan","kind":"diy-sdwan"},
+			"report_endpoint":"` + "http://" + r.Host + `/api/v1/report",
+			"report_key":"diyo_report",
+			"control_key":"diyo_control",
+			"interval_seconds":15
+		}`))
+	}))
+	defer enroll.Close()
+
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	fake := &fakeReporter{}
+	srv.Reporter = fake
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.ControlKeyPath = filepath.Join(blocker, "control.json")
+	ctl := &fakeControl{}
+	srv.Control = ctl
+
+	form := url.Values{
+		"endpoint":  {enroll.URL + "/api/v1/report"},
+		"token":     {"diyoe_test_token"},
+		"allowHTTP": {"private"},
+	}
+	rec := postSettings(t, srv, "/settings/adopt", form)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
+	if fake.updated == nil || fake.updated.Endpoint != enroll.URL+"/api/v1/report" {
+		t.Fatalf("reporter was not updated: %+v", fake.updated)
+	}
+	if len(ctl.calls) != 1 {
+		t.Fatalf("control loop reconfigured %d times after a failed key save, want 1", len(ctl.calls))
 	}
 }
 
