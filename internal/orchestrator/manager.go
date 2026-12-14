@@ -1,4 +1,4 @@
-package reporter
+package orchestrator
 
 import (
 	"context"
@@ -15,9 +15,9 @@ import (
 )
 
 // ErrManagedByEnv is returned when the web UI tries to change a reporter
-// whose endpoint and key come from DIY_ORCHESTRATOR_*. The environment is
+// whose endpoint and key come from DIYSDWAN_ORCHESTRATOR_*. The environment is
 // authoritative for automated provisioning; the UI is read-only then.
-var ErrManagedByEnv = errors.New("reporter is managed by the DIY_ORCHESTRATOR_* environment variables")
+var ErrManagedByEnv = errors.New("reporter is managed by the DIYSDWAN_ORCHESTRATOR_* environment variables")
 
 // Sources reported by Status.
 const (
@@ -121,7 +121,7 @@ func NewManager(path string, envCfg Config, envSet bool, logf func(format string
 		return m
 	}
 	if cfg == nil {
-		m.logf("reporter: disabled (configure it in the web UI or with DIY_ORCHESTRATOR_*)")
+		m.logf("reporter: disabled (configure it in the web UI or with DIYSDWAN_ORCHESTRATOR_*)")
 		return m
 	}
 	m.cfg = *cfg

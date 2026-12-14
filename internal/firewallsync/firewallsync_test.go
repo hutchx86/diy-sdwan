@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/hutchx86/diy-sdwan/internal/protocol/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/site"
-	"github.com/hutchx86/diy-sdwan/internal/unifi"
 )
 
 // fakeClient is an in-memory stand-in for a console, keyed by policy id.

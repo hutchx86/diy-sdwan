@@ -14,12 +14,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
-	"github.com/hutchx86/diy-sdwan/internal/hoststats"
+	"github.com/hutchx86/diy-sdwan/internal/host"
 	"github.com/hutchx86/diy-sdwan/internal/hubfw"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator/control"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
 	"github.com/hutchx86/diy-sdwan/internal/wgstats"
@@ -99,21 +99,21 @@ func startHubForwarding(ctx context.Context, invPath, iface string) {
 // cmdServe is the actual long-running daemon: it re-syncs every spoke's
 // routes on a timer, and (if web.Addr is set) serves the management/
 // statistics web UI, until asked to stop. This is the entry point systemd
-// and the Docker image both run, see packaging/.
+// and the Docker image both run, see deploy/.
 func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch endpointWatchConfig, wgStats wgStatsConfig, hubWG hubWGConfig) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	started := time.Now()
-	hostStats := hoststats.NewCollector()
+	hostStats := host.NewCollector()
 	if hubWG.Enforce {
 		startHubForwarding(ctx, invPath, hubWG.Iface)
 	}
 
-	repCfg, repEnvSet, err := reporter.ConfigFromEnv()
+	repCfg, repEnvSet, err := orchestrator.ConfigFromEnv()
 	if err != nil {
 		return err
 	}
-	repMgr := reporter.NewManager(filepath.Join(filepath.Dir(invPath), "reporter.json"), repCfg, repEnvSet, log.Printf)
+	repMgr := orchestrator.NewManager(filepath.Join(filepath.Dir(invPath), "reporter.json"), repCfg, repEnvSet, log.Printf)
 
 	tracker := status.NewTracker()
 	driftTracker := endpointwatch.NewTracker()
@@ -209,8 +209,8 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 	hostname, _ := os.Hostname()
 	wgErrLogged := false
 	certCache := newCertStatusCache(time.Minute)
-	snapshot := func() reporter.Report {
-		in := reporter.Input{
+	snapshot := func() orchestrator.Report {
+		in := orchestrator.Input{
 			Now:          time.Now(),
 			Started:      started,
 			SyncInterval: syncInterval,
@@ -219,7 +219,7 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 		}
 		inv, err := site.Load(invPath)
 		if err != nil {
-			return reporter.Build(in)
+			return orchestrator.Build(in)
 		}
 		in.Inventory = inv
 		in.Status = tracker.All()
@@ -240,7 +240,7 @@ func cmdServe(invPath string, syncInterval time.Duration, web webConfig, watch e
 				in.Rates = rates
 			}
 		}
-		return reporter.Build(in)
+		return orchestrator.Build(in)
 	}
 	repMgr.Start(ctx, snapshot)
 

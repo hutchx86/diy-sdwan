@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
 type fakeExecutor struct {
@@ -177,6 +178,48 @@ func TestHistorySurvivesRestart(t *testing.T) {
 	}
 }
 
+// History is what stops a redelivered command from running twice, so when it
+// is full the oldest entry has to go, also after a restart.
+func TestHistoryDropsOldestFirst(t *testing.T) {
+	path := t.TempDir() + "/control-history.json"
+	cfg := Config{Endpoint: "https://orch.example", Key: "diyo_test_key", HistoryPath: path}
+	open := func() *Client {
+		t.Helper()
+		c, err := New(cfg, &fakeExecutor{}, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	save := func(c *Client, n int) {
+		t.Helper()
+		if err := c.saveStatus(fmt.Sprintf("cmd-%d", n), "succeeded"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(c *Client, first, last int) {
+		t.Helper()
+		if len(c.history) != last-first+1 {
+			t.Fatalf("history holds %d entries, want %d", len(c.history), last-first+1)
+		}
+		for n := first; n <= last; n++ {
+			if _, ok := c.history[fmt.Sprintf("cmd-%d", n)]; !ok {
+				t.Fatalf("cmd-%d was dropped; want cmd-%d to cmd-%d kept", n, first, last)
+			}
+		}
+	}
+
+	c := open()
+	for n := 1; n <= 205; n++ {
+		save(c, n)
+	}
+	check(c, 6, 205)
+
+	again := open()
+	save(again, 206)
+	check(again, 7, 206)
+}
+
 func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
 	if got := parseRetryAfter("7", now); got != 7*time.Second {
@@ -193,19 +236,19 @@ func TestParseRetryAfter(t *testing.T) {
 func TestControlBase(t *testing.T) {
 	cases := []struct {
 		in      string
-		policy  reporter.HTTPPolicy
+		policy  orchestrator.HTTPPolicy
 		want    string
 		wantErr bool
 	}{
-		{"https://orch.example/api/v1/report", reporter.HTTPNever, "https://orch.example", false},
-		{"https://orch.example/prefix/api/v1/report", reporter.HTTPNever, "https://orch.example/prefix", false},
-		{"http://orch.example/api/v1/report", reporter.HTTPNever, "", true},
-		{"http://orch.example/api/v1/report", reporter.HTTPPrivate, "", true},
-		{"http://10.100.0.2:8080/api/v1/report", reporter.HTTPPrivate, "http://10.100.0.2:8080", false},
-		{"http://orch.example/api/v1/report", reporter.HTTPAny, "http://orch.example", false},
-		{"https://orch.example/api/v1/report?x=1", reporter.HTTPNever, "https://orch.example", false},
-		{"https://orch.example/other", reporter.HTTPNever, "", true},
-		{"", reporter.HTTPNever, "", true},
+		{"https://orch.example/api/v1/report", orchestrator.HTTPNever, "https://orch.example", false},
+		{"https://orch.example/prefix/api/v1/report", orchestrator.HTTPNever, "https://orch.example/prefix", false},
+		{"http://orch.example/api/v1/report", orchestrator.HTTPNever, "", true},
+		{"http://orch.example/api/v1/report", orchestrator.HTTPPrivate, "", true},
+		{"http://10.100.0.2:8080/api/v1/report", orchestrator.HTTPPrivate, "http://10.100.0.2:8080", false},
+		{"http://orch.example/api/v1/report", orchestrator.HTTPAny, "http://orch.example", false},
+		{"https://orch.example/api/v1/report?x=1", orchestrator.HTTPNever, "https://orch.example", false},
+		{"https://orch.example/other", orchestrator.HTTPNever, "", true},
+		{"", orchestrator.HTTPNever, "", true},
 	}
 	for _, tc := range cases {
 		got, err := controlBase(tc.in, tc.policy)

@@ -1,4 +1,4 @@
-package reporter
+package orchestrator
 
 import (
 	"context"
@@ -431,6 +431,9 @@ func TestManager_ReportNowWakesTheLoop(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("ReportNow blocked")
 	}
+	// Disable does not wait for the loop, so take this post now; arriving
+	// late it would be counted against the restarted loop.
+	waitFor("post after the second ReportNow")
 
 	if err := m.Disable(); err != nil {
 		t.Fatalf("Disable: %v", err)
@@ -453,11 +456,9 @@ func TestManager_ReportNowWakesTheLoop(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the restarted loop never posted")
 	}
-	before := len(requested)
 	select {
 	case <-requested:
 		t.Fatal("a stale wake fired a second post after the restart")
 	case <-time.After(300 * time.Millisecond):
 	}
-	_ = before
 }

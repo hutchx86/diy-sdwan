@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -18,15 +19,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator/control"
+	"github.com/hutchx86/diy-sdwan/internal/protocol/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/routesync"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
-	"github.com/hutchx86/diy-sdwan/internal/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/websession"
 )
 
@@ -1888,26 +1889,28 @@ func TestSettings_NoTopologySelector(t *testing.T) {
 }
 
 type fakeReporter struct {
-	status   reporter.Status
-	updated  *reporter.Config
+	status   orchestrator.Status
+	updated  *orchestrator.Config
 	disabled bool
 	err      error
 	retried  int
 }
 
-func (f *fakeReporter) Status() reporter.Status { return f.status }
+func (f *fakeReporter) Status() orchestrator.Status { return f.status }
 
 func (f *fakeReporter) ReportNow() { f.retried++ }
 
-func (f *fakeReporter) Update(cfg reporter.Config) error {
+func (f *fakeReporter) Update(cfg orchestrator.Config) error {
 	if f.err != nil {
 		return f.err
 	}
 	f.updated = &cfg
 	f.status.Enabled = true
-	f.status.Source = reporter.SourceUI
+	f.status.Source = orchestrator.SourceUI
 	f.status.Endpoint = cfg.Endpoint
 	f.status.Interval = cfg.Interval
+	f.status.HTTPPolicy = cfg.HTTPPolicy
+	f.status.CAFile = cfg.CAFile
 	if cfg.Key != "" {
 		f.status.KeySet = true
 	}
@@ -1926,9 +1929,9 @@ func (f *fakeReporter) Disable() error {
 
 func TestSettings_ShowsReporterForm(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled:  true,
-		Source:   reporter.SourceUI,
+		Source:   orchestrator.SourceUI,
 		Endpoint: "https://orchestrator.example/api/v1/report",
 		Interval: 30 * time.Second,
 		KeySet:   true,
@@ -1959,9 +1962,9 @@ func TestSettings_ShowsReporterForm(t *testing.T) {
 
 func TestSettings_ReporterReadOnlyEnvironment(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled:  true,
-		Source:   reporter.SourceEnvironment,
+		Source:   orchestrator.SourceEnvironment,
 		Endpoint: "https://orchestrator.example/api/v1/report",
 		Interval: 30 * time.Second,
 		KeySet:   true,
@@ -1973,7 +1976,7 @@ func TestSettings_ReporterReadOnlyEnvironment(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"Configured by the service environment",
-		"DIY_ORCHESTRATOR_*",
+		"DIYSDWAN_ORCHESTRATOR_*",
 		"https://orchestrator.example/api/v1/report",
 	} {
 		if !strings.Contains(body, want) {
@@ -2026,6 +2029,95 @@ func TestSettings_UpdatesReporter(t *testing.T) {
 	}
 }
 
+func TestSettings_AdoptsTokenAndSavesBothKeys(t *testing.T) {
+	enroll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/enroll" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"schema":"diy.enroll/v1",
+			"project":{"id":"p1","name":"sdwan","kind":"diy-sdwan"},
+			"report_endpoint":"` + "http://" + r.Host + `/api/v1/report",
+			"report_key":"diyo_report",
+			"control_key":"diyo_control",
+			"interval_seconds":15
+		}`))
+	}))
+	defer enroll.Close()
+
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	fake := &fakeReporter{}
+	srv.Reporter = fake
+	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
+	ctl := &fakeControl{}
+	srv.Control = ctl
+
+	form := url.Values{
+		"endpoint":  {enroll.URL + "/api/v1/report"},
+		"token":     {"diyoe_test_token"},
+		"allowHTTP": {"private"},
+	}
+	rec := postSettings(t, srv, "/settings/adopt", form)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
+	if fake.updated == nil || fake.updated.Key != "diyo_report" ||
+		fake.updated.Endpoint != enroll.URL+"/api/v1/report" ||
+		fake.updated.Interval != 15*time.Second {
+		t.Fatalf("updated reporter = %+v", fake.updated)
+	}
+	key, err := control.LoadKeyFile(srv.ControlKeyPath)
+	if err != nil || key != "diyo_control" {
+		t.Fatalf("control key = %q, err = %v", key, err)
+	}
+	if len(ctl.calls) != 1 {
+		t.Fatalf("control loop reconfigured %d times, want 1", len(ctl.calls))
+	}
+}
+
+func TestSettings_AdoptReconfiguresControlWhenKeySaveFails(t *testing.T) {
+	enroll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"schema":"diy.enroll/v1",
+			"project":{"id":"p1","name":"sdwan","kind":"diy-sdwan"},
+			"report_endpoint":"` + "http://" + r.Host + `/api/v1/report",
+			"report_key":"diyo_report",
+			"control_key":"diyo_control",
+			"interval_seconds":15
+		}`))
+	}))
+	defer enroll.Close()
+
+	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
+	fake := &fakeReporter{}
+	srv.Reporter = fake
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.ControlKeyPath = filepath.Join(blocker, "control.json")
+	ctl := &fakeControl{}
+	srv.Control = ctl
+
+	form := url.Values{
+		"endpoint":  {enroll.URL + "/api/v1/report"},
+		"token":     {"diyoe_test_token"},
+		"allowHTTP": {"private"},
+	}
+	rec := postSettings(t, srv, "/settings/adopt", form)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body:\n%s", rec.Code, rec.Body.String())
+	}
+	if fake.updated == nil || fake.updated.Endpoint != enroll.URL+"/api/v1/report" {
+		t.Fatalf("reporter was not updated: %+v", fake.updated)
+	}
+	if len(ctl.calls) != 1 {
+		t.Fatalf("control loop reconfigured %d times after a failed key save, want 1", len(ctl.calls))
+	}
+}
+
 func TestSettings_ReporterPassesHTTPPolicy(t *testing.T) {
 	post := func(srv *Server, allow string) *httptest.ResponseRecorder {
 		form := url.Values{
@@ -2047,7 +2139,7 @@ func TestSettings_ReporterPassesHTTPPolicy(t *testing.T) {
 	if rec := post(srv, "private"); rec.Code != http.StatusFound {
 		t.Fatalf("status = %d, want 302", rec.Code)
 	}
-	if fake.updated == nil || fake.updated.HTTPPolicy != reporter.HTTPPrivate {
+	if fake.updated == nil || fake.updated.HTTPPolicy != orchestrator.HTTPPrivate {
 		t.Fatalf("reporter got %+v, want the private http policy", fake.updated)
 	}
 
@@ -2063,7 +2155,7 @@ func TestSettings_ReporterPassesHTTPPolicy(t *testing.T) {
 
 func TestSettings_DisablesReporter(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
-	fake := &fakeReporter{status: reporter.Status{Enabled: true, KeySet: true}}
+	fake := &fakeReporter{status: orchestrator.Status{Enabled: true, KeySet: true}}
 	srv.Reporter = fake
 
 	req := httptest.NewRequest(http.MethodPost, "/settings/reporter", strings.NewReader(url.Values{}.Encode()))
@@ -2110,7 +2202,7 @@ func TestSettings_ReporterErrorDoesNotEchoKey(t *testing.T) {
 func TestSettings_SavesControlKey(t *testing.T) {
 	srv, _ := newTestServer(t, hubSpokeInventory(), nil)
 	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
 	}}
 	form := url.Values{"controlKey": {"diyo_test_key"}}
@@ -2773,11 +2865,11 @@ func TestRender_IncludesSessionCSRFToken(t *testing.T) {
 }
 
 type fakeControl struct {
-	calls []reporter.Status
+	calls []orchestrator.Status
 	loop  control.LoopStatus
 }
 
-func (f *fakeControl) Reconfigure(st reporter.Status) error {
+func (f *fakeControl) Reconfigure(st orchestrator.Status) error {
 	f.calls = append(f.calls, st)
 	return nil
 }
@@ -2800,7 +2892,7 @@ func TestSettings_RefusesControlKeyTheLoopCannotUse(t *testing.T) {
 	srv.Control = ctl
 	// The fake reporter allows what the real one would refuse, standing in
 	// for a reporter configured before the http policy existed.
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled: true, Endpoint: "http://orchestrator.example/api/v1/report",
 	}}
 	rec := postSettings(t, srv, "/settings/control", url.Values{"controlKey": {"diyo_test_key"}})
@@ -2820,7 +2912,7 @@ func TestSettings_ReconfiguresControlLoop(t *testing.T) {
 	srv.ControlKeyPath = filepath.Join(t.TempDir(), "control.json")
 	ctl := &fakeControl{loop: control.LoopStatus{Error: "control: loop broke"}}
 	srv.Control = ctl
-	srv.Reporter = &fakeReporter{status: reporter.Status{
+	srv.Reporter = &fakeReporter{status: orchestrator.Status{
 		Enabled: true, Endpoint: "https://orchestrator.example/api/v1/report",
 	}}
 

@@ -3,7 +3,7 @@
 // It never touches a remote host.
 //
 // It requires wireguard-tools and CAP_NET_ADMIN or root. See
-// packaging/systemd/sdwand.service for the unit configuration.
+// deploy/systemd/sdwand.service for the unit configuration.
 package hubwg
 
 import (
@@ -234,7 +234,8 @@ func EnableForwarding(ctx context.Context, run Runner, dropInPath string) error 
 }
 
 // GenerateAndApply regenerates the hub config from inv and applies it only
-// when it differs from currentHash, then enables IPv4 forwarding. The CLI,
+// when it differs from currentHash or the interface no longer exists, then
+// enables IPv4 forwarding. The CLI,
 // serve's loop and the web UI all use this path so none of them can leave
 // wg0 stale. It returns the new hash and whether anything was applied, so a
 // periodic caller can skip a needless re-apply. dropInPath is passed to
@@ -246,7 +247,11 @@ func GenerateAndApply(ctx context.Context, applier Applier, forwardRun Runner, d
 	}
 	hash := sha256.Sum256([]byte(text))
 	if hash == currentHash {
-		return currentHash, false, nil
+		// The hash only says what was last applied, not that it is still
+		// there: `wg-quick down` or a network restart removes the interface.
+		if _, err := applier.Run(ctx, "ip", "link", "show", applier.Iface); err == nil {
+			return currentHash, false, nil
+		}
 	}
 	if err := applier.Apply(ctx, text); err != nil {
 		return currentHash, false, err
@@ -285,7 +290,10 @@ func (c *HashCache) GenerateAndApply(ctx context.Context, applier Applier, forwa
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	newHash, applied, err := GenerateAndApply(ctx, applier, forwardRun, dropInPath, inv, hub, c.hash)
-	if err == nil && applied {
+	if err != nil {
+		// A failed apply must not look like the cached state on the next sync.
+		c.hash = [32]byte{}
+	} else if applied {
 		c.hash = newHash
 	}
 	return applied, err

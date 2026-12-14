@@ -22,7 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/core"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
 const (
@@ -95,20 +96,20 @@ type Executor interface {
 	ExecuteControl(ctx context.Context, action string, params map[string]any) (any, error)
 }
 
-// ConfigFromEnv reads DIY_ORCHESTRATOR_CONTROL_KEY and derives the API base
+// ConfigFromEnv reads DIYSDWAN_ORCHESTRATOR_CONTROL_KEY and derives the API base
 // from the reporter endpoint. It returns on=false when the key is unset, so
 // existing deployments keep monitoring without control.
-func ConfigFromEnv(reportEndpoint, caFile string, policy reporter.HTTPPolicy) (Config, bool, error) {
-	return configForKey(reportEndpoint, caFile, policy, strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY")))
+func ConfigFromEnv(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy) (Config, bool, error) {
+	return configForKey(reportEndpoint, caFile, policy, strings.TrimSpace(core.Env("CONTROL_KEY")))
 }
 
-// ConfigFromEnvOrFile prefers DIY_ORCHESTRATOR_CONTROL_KEY and otherwise reads
+// ConfigFromEnvOrFile prefers DIYSDWAN_ORCHESTRATOR_CONTROL_KEY and otherwise reads
 // control.json, which the settings page writes. A missing file means control
 // is off. policy is the reporter's plain-http policy: the control loop talks
 // to the same orchestrator and carries a more powerful key, so it never
 // accepts a scheme the reporter would refuse.
-func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy reporter.HTTPPolicy, keyPath string) (Config, bool, error) {
-	key := strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY"))
+func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy, keyPath string) (Config, bool, error) {
+	key := strings.TrimSpace(core.Env("CONTROL_KEY"))
 	if key == "" {
 		var err error
 		key, err = LoadKeyFile(keyPath)
@@ -119,7 +120,7 @@ func ConfigFromEnvOrFile(reportEndpoint, caFile string, policy reporter.HTTPPoli
 	return configForKey(reportEndpoint, caFile, policy, key)
 }
 
-func configForKey(reportEndpoint, caFile string, policy reporter.HTTPPolicy, key string) (Config, bool, error) {
+func configForKey(reportEndpoint, caFile string, policy orchestrator.HTTPPolicy, key string) (Config, bool, error) {
 	if key == "" {
 		return Config{}, false, nil
 	}
@@ -144,7 +145,7 @@ func configForKey(reportEndpoint, caFile string, policy reporter.HTTPPolicy, key
 // controlBase turns a full /api/v1/report URL into the API base. The
 // report endpoint is the only orchestrator URL the operator configures, so
 // the control loop reuses its scheme, host and path prefix.
-func controlBase(reportEndpoint string, policy reporter.HTTPPolicy) (string, error) {
+func controlBase(reportEndpoint string, policy orchestrator.HTTPPolicy) (string, error) {
 	raw := strings.TrimSpace(reportEndpoint)
 	if raw == "" {
 		return "", errors.New("a control key is set but no orchestrator report endpoint is configured")
@@ -156,7 +157,7 @@ func controlBase(reportEndpoint string, policy reporter.HTTPPolicy) (string, err
 	if u.Host == "" {
 		return "", errors.New("orchestrator endpoint must include a host")
 	}
-	if err := reporter.CheckEndpointScheme(u, policy); err != nil {
+	if err := orchestrator.CheckEndpointScheme(u, policy); err != nil {
 		return "", fmt.Errorf("orchestrator endpoint: %w", err)
 	}
 	if u.User != nil {
@@ -203,12 +204,14 @@ type Client struct {
 	sleep    func(ctx context.Context, d time.Duration) bool
 	status   func(string)
 
-	mu         sync.Mutex
-	done       map[string]outcome
-	order      []string
-	history    map[string]string
-	historyErr string
-	statePath  string
+	mu      sync.Mutex
+	done    map[string]outcome
+	order   []string
+	history map[string]string
+	// historyOrder lists history's ids, oldest first, for trimming.
+	historyOrder []string
+	historyErr   string
+	statePath    string
 }
 
 // New builds a control client. The HTTP client uses the reporter's TLS
@@ -235,7 +238,7 @@ func New(cfg Config, exec Executor, logf func(format string, args ...any)) (*Cli
 	hc := cfg.httpClient
 	if hc == nil {
 		var err error
-		hc, err = reporter.NewHTTPClient(cfg.Endpoint, cfg.CAFile, cfg.Timeout)
+		hc, err = orchestrator.NewHTTPClient(cfg.Endpoint, cfg.CAFile, cfg.Timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -269,6 +272,9 @@ func New(cfg Config, exec Executor, logf func(format string, args ...any)) (*Cli
 	return client, nil
 }
 
+// maxHistory bounds how many command ids are remembered across restarts.
+const maxHistory = 200
+
 func (c *Client) loadHistory() {
 	if c.statePath == "" {
 		return
@@ -282,7 +288,8 @@ func (c *Client) loadHistory() {
 		return
 	}
 	var payload struct {
-		Seen map[string]string `json:"seen"`
+		Seen  map[string]string `json:"seen"`
+		Order []string          `json:"order"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		c.historyErr = err.Error()
@@ -295,6 +302,18 @@ func (c *Client) loadHistory() {
 	for id, status := range payload.Seen {
 		c.history[id] = status
 	}
+	ordered := make(map[string]bool, len(payload.Order))
+	for _, id := range payload.Order {
+		ordered[id] = true
+	}
+	// A file written before the order was saved has ids with no known age.
+	// They count as the oldest.
+	for id := range c.history {
+		if !ordered[id] {
+			c.historyOrder = append(c.historyOrder, id)
+		}
+	}
+	c.historyOrder = append(c.historyOrder, payload.Order...)
 }
 
 func (c *Client) saveStatus(id, status string) error {
@@ -306,15 +325,18 @@ func (c *Client) saveStatus(id, status string) error {
 		updated[key] = value
 	}
 	updated[id] = status
-	for len(updated) > 200 {
-		for key := range updated {
-			if key != id {
-				delete(updated, key)
-				break
-			}
+	order := make([]string, 0, len(updated))
+	for _, key := range c.historyOrder {
+		if _, ok := updated[key]; ok && key != id {
+			order = append(order, key)
 		}
 	}
-	data, err := json.Marshal(map[string]any{"seen": updated})
+	order = append(order, id)
+	for len(order) > maxHistory {
+		delete(updated, order[0])
+		order = order[1:]
+	}
+	data, err := json.Marshal(map[string]any{"seen": updated, "order": order})
 	if err != nil {
 		return err
 	}
@@ -347,6 +369,7 @@ func (c *Client) saveStatus(id, status string) error {
 		return err
 	}
 	c.history = updated
+	c.historyOrder = order
 	return nil
 }
 
@@ -358,7 +381,7 @@ func (c *Client) Run(ctx context.Context) {
 		cmd, err := c.next(ctx)
 		if err != nil {
 			if errors.Is(err, errUnauthorized) {
-				c.logf("control: unauthorized; check DIY_ORCHESTRATOR_CONTROL_KEY")
+				c.logf("control: unauthorized; check DIYSDWAN_ORCHESTRATOR_CONTROL_KEY")
 				c.setStatus("unauthorized; check the control key")
 				if !c.sleep(ctx, unauthorizedBackoff) {
 					return

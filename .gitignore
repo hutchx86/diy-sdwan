@@ -14,7 +14,7 @@
 /reporter-outage.json
 /.reporter-outage-*.tmp
 
-# UI-managed control key (see packaging/control.example.json)
+# UI-managed control key (see deploy/control.example.json)
 /control.json
 /.control-*
 

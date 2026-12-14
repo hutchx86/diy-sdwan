@@ -367,13 +367,39 @@ func TestHashCache_OnlyAppliesOnActualChange(t *testing.T) {
 		t.Fatalf("first call: applied=%v err=%v, want applied=true", applied, err)
 	}
 	callsAfterFirst := len(fr.calls)
+	fr.linkExists = true // the first apply brought it up
 
 	applied, err = c.GenerateAndApply(context.Background(), a, fr.run, dropIn, inv, hub)
 	if err != nil || applied {
 		t.Fatalf("second call with unchanged inventory: applied=%v err=%v, want applied=false", applied, err)
 	}
-	if len(fr.calls) != callsAfterFirst {
-		t.Errorf("expected no additional Run calls when nothing changed, got %d more", len(fr.calls)-callsAfterFirst)
+	extra := fr.calls[callsAfterFirst:]
+	if len(extra) != 1 || extra[0].name != "ip" || !equal(extra[0].args, []string{"link", "show", "wg0"}) {
+		t.Errorf("expected only the interface check when nothing changed, got %v", extra)
+	}
+}
+
+// An unchanged config still has to be applied if the interface it was applied
+// to has since been removed.
+func TestHashCache_ReappliesWhenInterfaceIsGone(t *testing.T) {
+	fr := newFakeRunner()
+	c := NewHashCache()
+	a := Applier{Iface: "wg0", ConfigDir: t.TempDir(), Run: fr.run}
+	inv := testInventoryForCache()
+	hub := *inv.Find("hub")
+	dropIn := filepath.Join(t.TempDir(), "forwarding.conf")
+
+	if _, err := c.GenerateAndApply(context.Background(), a, fr.run, dropIn, inv, hub); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	fr.calls = nil // linkExists is still false: wg0 is gone
+
+	applied, err := c.GenerateAndApply(context.Background(), a, fr.run, dropIn, inv, hub)
+	if err != nil || !applied {
+		t.Fatalf("applied=%v err=%v, want applied=true", applied, err)
+	}
+	if !fr.calledWith("wg-quick", "up", "wg0") {
+		t.Errorf("wg-quick up was not run: %v", fr.calls)
 	}
 }
 

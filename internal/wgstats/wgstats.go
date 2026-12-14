@@ -46,7 +46,7 @@ type Runner func(ctx context.Context, iface string) (string, error)
 
 // ExecRunner shells out to the real `wg` binary. Requires `wg` on PATH
 // and enough privilege to read WireGuard interface state (root or
-// CAP_NET_ADMIN), see packaging/ for how the systemd unit grants that.
+// CAP_NET_ADMIN), see deploy/ for how the systemd unit grants that.
 func ExecRunner() Runner {
 	return func(ctx context.Context, iface string) (string, error) {
 		out, err := exec.CommandContext(ctx, "wg", "show", iface, "dump").Output()

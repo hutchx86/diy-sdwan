@@ -22,11 +22,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hutchx86/diy-sdwan/internal/control"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/firewallsync"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator/control"
 	"github.com/hutchx86/diy-sdwan/internal/routesync"
 	"github.com/hutchx86/diy-sdwan/internal/site"
 	"github.com/hutchx86/diy-sdwan/internal/status"
@@ -63,10 +63,10 @@ func parsePage(file string) *template.Template {
 var errSiteNotFound = errors.New("site not found")
 
 // Reporter is the settings page's handle on the orchestrator reporter. The
-// production implementation is *reporter.Manager; tests use a fake.
+// production implementation is *orchestrator.Manager; tests use a fake.
 type Reporter interface {
-	Status() reporter.Status
-	Update(reporter.Config) error
+	Status() orchestrator.Status
+	Update(orchestrator.Config) error
 	Disable() error
 	// ReportNow posts one report immediately; it backs the
 	// orchestrator.retry control action.
@@ -78,7 +78,7 @@ type Reporter interface {
 // every reporter or control key change, so the loop follows the settings
 // without a restart.
 type ControlLoop interface {
-	Reconfigure(reporter.Status) error
+	Reconfigure(orchestrator.Status) error
 	Status() control.LoopStatus
 }
 
@@ -133,7 +133,7 @@ type Server struct {
 	// Control is the running control loop, or nil when there is none (tests,
 	// CLI-only use).
 	Control ControlLoop
-	// ControlKeyEnvSet is true when DIY_ORCHESTRATOR_CONTROL_KEY wins.
+	// ControlKeyEnvSet is true when DIYSDWAN_ORCHESTRATOR_CONTROL_KEY wins.
 	ControlKeyEnvSet bool
 }
 
@@ -222,6 +222,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /sites/{id}/delete", s.handleDeleteSite)
 	mux.HandleFunc("GET /settings", s.handleSettingsForm)
 	mux.HandleFunc("POST /settings/reporter", s.handleUpdateReporter)
+	mux.HandleFunc("POST /settings/adopt", s.handleAdopt)
 	mux.HandleFunc("POST /settings/reporter/retry", s.handleRetryReporter)
 	mux.HandleFunc("POST /settings/control", s.handleUpdateControlKey)
 	mux.HandleFunc("POST /theme", s.handleSetTheme)
@@ -1210,7 +1211,7 @@ func (s *Server) handleWGConfDownload(w http.ResponseWriter, r *http.Request) {
 
 // handlePinCert fetches the site's console certificate and stores its
 // SHA-256 fingerprint in the inventory, so later connections verify it (see
-// internal/unifi's TLS support). Trust-on-first-use, the fetch itself isn't
+// internal/protocol/unifi's TLS support). Trust-on-first-use, the fetch itself isn't
 // authenticated. Errors are surfaced back on the site page rather than as a
 // bare HTTP error, so the operator keeps their context.
 func (s *Server) handlePinCert(w http.ResponseWriter, r *http.Request) {
@@ -1462,8 +1463,8 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 		interval = n
 	}
 
-	policy, policyErr := reporter.ParseHTTPPolicy(r.FormValue("allowHTTP"))
-	cfg := reporter.Config{
+	policy, policyErr := orchestrator.ParseHTTPPolicy(r.FormValue("allowHTTP"))
+	cfg := orchestrator.Config{
 		Endpoint:   strings.TrimSpace(r.FormValue("endpoint")),
 		Key:        strings.TrimSpace(r.FormValue("key")),
 		Interval:   time.Duration(interval) * time.Second,
@@ -1488,12 +1489,85 @@ func (s *Server) handleUpdateReporter(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/settings", http.StatusFound)
 }
 
+// handleAdopt redeems a one-time orchestrator token and stores the returned
+// reporter and control keys. The token is consumed before local persistence,
+// so a local write failure is reported explicitly and is never retried.
+func (s *Server) handleAdopt(w http.ResponseWriter, r *http.Request) {
+	if s.Reporter == nil {
+		http.Error(w, "orchestrator reporter is not available in this configuration", http.StatusServiceUnavailable)
+		return
+	}
+	status := s.Reporter.Status()
+	if status.ReadOnly {
+		s.renderSettings(w, r, s.reporterView("The reporter is configured by the service environment; adoption cannot override it."))
+		return
+	}
+	if s.ControlKeyEnvSet {
+		s.renderSettings(w, r, s.reporterView("The control key is configured by DIYSDWAN_ORCHESTRATOR_CONTROL_KEY; adoption cannot override it."))
+		return
+	}
+	if s.ControlKeyPath == "" {
+		http.Error(w, "control key storage is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	policy, err := orchestrator.ParseHTTPPolicy(r.FormValue("allowHTTP"))
+	if err != nil {
+		s.renderSettings(w, r, s.reporterView(err.Error()))
+		return
+	}
+	endpoint := strings.TrimSpace(r.FormValue("endpoint"))
+	token := strings.TrimSpace(r.FormValue("token"))
+	caFile := strings.TrimSpace(r.FormValue("caFile"))
+	enrolled, err := orchestrator.RedeemEnrollment(r.Context(), endpoint, token, caFile, policy, 10*time.Second)
+	if err != nil {
+		view := s.reporterView(err.Error())
+		view.Endpoint = endpoint
+		view.CAFile = caFile
+		view.HTTPPolicy = policy.String()
+		s.renderSettings(w, r, view)
+		return
+	}
+	interval := time.Duration(enrolled.IntervalSeconds) * time.Second
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	if err := s.Reporter.Update(orchestrator.Config{
+		Endpoint:   enrolled.ReportEndpoint,
+		Key:        enrolled.ReportKey,
+		Interval:   interval,
+		CAFile:     caFile,
+		HTTPPolicy: policy,
+	}); err != nil {
+		s.renderSettings(w, r, s.reporterView("The token was redeemed but the report key could not be saved: "+err.Error()))
+		return
+	}
+	// The reporter now points at the new endpoint. Reconfigure the control loop
+	// on every path, even if the returned control key cannot be stored, so it
+	// cannot keep polling the previous orchestrator.
+	defer s.reconfigureControl()
+	if enrolled.ControlKey != "" {
+		if err := control.CheckKey(s.Reporter.Status(), enrolled.ControlKey); err != nil {
+			s.renderSettings(w, r, s.reporterView("The report key was saved, but the control key is unusable: "+err.Error()))
+			return
+		}
+		if err := control.SaveKeyFile(s.ControlKeyPath, enrolled.ControlKey); err != nil {
+			s.renderSettings(w, r, s.reporterView("The report key was saved, but the control key could not be stored: "+err.Error()))
+			return
+		}
+	}
+	http.Redirect(w, r, "/settings", http.StatusFound)
+}
+
 // handleUpdateControlKey stores or clears the orchestrator control key and
 // reconfigures the running control loop, so the change applies at once.
 func (s *Server) handleUpdateControlKey(w http.ResponseWriter, r *http.Request) {
 	if s.ControlKeyEnvSet {
 		s.renderSettingsWithControlError(w, r, s.reporterView(""),
-			"The control key is configured by DIY_ORCHESTRATOR_CONTROL_KEY.")
+			"The control key is configured by DIYSDWAN_ORCHESTRATOR_CONTROL_KEY.")
 		return
 	}
 	if s.ControlKeyPath == "" {

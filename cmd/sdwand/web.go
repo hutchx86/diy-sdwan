@@ -9,19 +9,19 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/hutchx86/diy-sdwan/internal/core"
 	"github.com/hutchx86/diy-sdwan/internal/endpointwatch"
 	"github.com/hutchx86/diy-sdwan/internal/hubwg"
 	"github.com/hutchx86/diy-sdwan/internal/metrics"
 	"github.com/hutchx86/diy-sdwan/internal/oidcauth"
 	"github.com/hutchx86/diy-sdwan/internal/passwordauth"
+	"github.com/hutchx86/diy-sdwan/internal/protocol/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/status"
 	"github.com/hutchx86/diy-sdwan/internal/trustedproxy"
-	"github.com/hutchx86/diy-sdwan/internal/unifi"
 	"github.com/hutchx86/diy-sdwan/internal/webui"
 	"github.com/hutchx86/diy-sdwan/internal/wgstats"
 )
@@ -64,7 +64,7 @@ func (w webConfig) newUIServer(invPath string, tracker *status.Tracker, driftTra
 		PinCert:          unifi.FetchCertFingerprint,
 		Reporter:         rep,
 		ControlKeyPath:   filepath.Join(filepath.Dir(invPath), "control.json"),
-		ControlKeyEnvSet: strings.TrimSpace(os.Getenv("DIY_ORCHESTRATOR_CONTROL_KEY")) != "",
+		ControlKeyEnvSet: strings.TrimSpace(core.Env("CONTROL_KEY")) != "",
 	}
 	if wgStats.Enabled {
 		uiServer.WGStatsRunner = wgstats.ExecRunner()

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/hutchx86/diy-sdwan/internal/reporter"
+	"github.com/hutchx86/diy-sdwan/internal/orchestrator"
 )
 
 // LoopStatus is the control loop's state for the settings page.
@@ -55,7 +55,7 @@ type runner interface {
 }
 
 // NewManager returns a manager for the key stored at keyPath (control.json).
-// DIY_ORCHESTRATOR_CONTROL_KEY overrides the file, as in ConfigFromEnvOrFile.
+// DIYSDWAN_ORCHESTRATOR_CONTROL_KEY overrides the file, as in ConfigFromEnvOrFile.
 func NewManager(keyPath string, exec Executor, logf func(format string, args ...any)) *Manager {
 	if logf == nil {
 		logf = log.Printf
@@ -81,7 +81,7 @@ func (m *Manager) noteStatus(message string) {
 
 // Start attaches the daemon context and applies the configuration derived
 // from st. The returned error is also kept for Status; it is informational.
-func (m *Manager) Start(ctx context.Context, st reporter.Status) error {
+func (m *Manager) Start(ctx context.Context, st orchestrator.Status) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.parent = ctx
@@ -92,7 +92,7 @@ func (m *Manager) Start(ctx context.Context, st reporter.Status) error {
 // configuration leaves the running loop alone; a changed one replaces it;
 // no key or an invalid configuration stops it. Before Start it only records
 // the outcome.
-func (m *Manager) Reconfigure(st reporter.Status) error {
+func (m *Manager) Reconfigure(st orchestrator.Status) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.reconfigureLocked(st)
@@ -109,7 +109,7 @@ func (m *Manager) Status() LoopStatus {
 	return out
 }
 
-func (m *Manager) reconfigureLocked(st reporter.Status) error {
+func (m *Manager) reconfigureLocked(st orchestrator.Status) error {
 	cfg, set, err := ConfigFromEnvOrFile(st.Endpoint, st.CAFile, st.HTTPPolicy, m.keyPath)
 	if err != nil {
 		if m.active || m.err != err.Error() {
@@ -201,7 +201,7 @@ func caVersion(path string) string {
 // CheckKey reports whether key would give a working control configuration
 // against the reporter status st. The settings page calls it before saving,
 // so a key that cannot be used is refused instead of stored.
-func CheckKey(st reporter.Status, key string) error {
+func CheckKey(st orchestrator.Status, key string) error {
 	_, _, err := configForKey(st.Endpoint, st.CAFile, st.HTTPPolicy, strings.TrimSpace(key))
 	return err
 }

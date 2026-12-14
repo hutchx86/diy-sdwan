@@ -10,15 +10,23 @@ Configure the reporter on the Settings page, or set these environment values
 
 | Variable | Meaning |
 | --- | --- |
-| `DIY_ORCHESTRATOR_ENDPOINT` | full report URL, ending in `/api/v1/report` |
-| `DIY_ORCHESTRATOR_KEY` | report key with `report:write` |
-| `DIY_ORCHESTRATOR_INTERVAL` | report period in seconds, default 30 |
-| `DIY_ORCHESTRATOR_CA` | PEM CA bundle for a private orchestrator certificate |
-| `DIY_ORCHESTRATOR_ALLOW_HTTP` | plain-HTTP policy: `never`, `private` or `any` |
+| `DIYSDWAN_ORCHESTRATOR_ENDPOINT` | full report URL, ending in `/api/v1/report` |
+| `DIYSDWAN_ORCHESTRATOR_KEY` | report key with `report:write` |
+| `DIYSDWAN_ORCHESTRATOR_INTERVAL` | report period in seconds, default 30 |
+| `DIYSDWAN_ORCHESTRATOR_CA` | PEM CA bundle for a private orchestrator certificate |
+| `DIYSDWAN_ORCHESTRATOR_ALLOW_HTTP` | plain-HTTP policy: `never`, `private` or `any` |
 
 The Settings form stores the endpoint, interval, CA and key in `reporter.json`
 next to the inventory, mode 0600. Saving restarts the reporter without a daemon
 restart. The key is never shown again and is not included in a backup bundle.
+
+The **Adopt with one-time token** form redeems a `diyoe_` token from the
+orchestrator deployment page. It derives `/api/v1/enroll` from the report
+endpoint, stores the returned report key in `reporter.json` and the returned
+control key in `control.json`, then reconfigures both loops. The token is
+single-use and expires after 30 minutes. The manual reporter and control forms
+remain available. Environment-managed reporters or control keys refuse
+adoption.
 
 HTTPS is required by default. Plain HTTP needs an explicit policy: `never`
 accepts none, `private` accepts `localhost` or a literal loopback, RFC 1918,
@@ -29,9 +37,9 @@ before each request; the control loop uses the same policy.
 ## Control loop
 
 The control loop is enabled by a separate key with `control:execute`. Set it in
-the Settings page or with `DIY_ORCHESTRATOR_CONTROL_KEY`. The Settings page
+the Settings page or with `DIYSDWAN_ORCHESTRATOR_CONTROL_KEY`. The Settings page
 stores it in `control.json` next to the inventory, mode 0600. To create it by
-hand, copy `packaging/control.example.json`, `chmod 600` it and fill in `key`.
+hand, copy `deploy/control.example.json`, `chmod 600` it and fill in `key`.
 Group- or world-readable files are refused.
 
 The loop long-polls `GET /api/v1/commands?wait=25s` and sleeps its 5-second
@@ -45,7 +53,7 @@ Supported actions:
 | Action | Purpose |
 | --- | --- |
 | `site.create` | create a UniFi site |
-| `site.update` | update name, address, API key or LAN subnets |
+| `site.update` | update name, address, API key or LAN subnets. A new address needs `api_key` in the same command and clears the certificate pin |
 | `site.sync` | sync routes and firewall policies |
 | `site.config` | return the generated WireGuard config |
 | `site.delete` | delete a site and clean up its console state |

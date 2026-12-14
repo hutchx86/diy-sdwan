@@ -1,4 +1,4 @@
-package hoststats
+package host
 
 import "testing"
 

@@ -1,6 +1,6 @@
-// Package hoststats samples the host resources the orchestrator shows on a
+// Package host samples the host resources the orchestrator shows on a
 // deployment page. It uses /proc and statfs, no external dependency.
-package hoststats
+package host
 
 import (
 	"os"

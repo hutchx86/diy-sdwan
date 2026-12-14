@@ -1,12 +1,12 @@
 # Install and operate
 
-Tested against a UCG. UDM and UXG generation consoles are expected to work
-because they expose the same Integration and legacy REST APIs, but have not
-been individually verified.
+Tested against UCG, UDM and UDM Pro. UXG generation consoles are expected to
+work because they expose the same Integration and legacy REST APIs, but have
+not been individually verified.
 
 ## systemd
 
-The base unit in `packaging/systemd/sdwand.service` runs as the `sdwand` user
+The base unit in `deploy/systemd/sdwand.service` runs as the `sdwand` user
 and is headless. It expects:
 
 - `/etc/sdwand/sites.json`, the inventory.
@@ -79,4 +79,4 @@ skips verification and is only appropriate on a path you already trust.
   endpoint. A configuration error disables only control; sync and the UI keep
   running.
 - `/healthz` and `/metrics` require a signed-in session. An unauthenticated
-  probe gets a login redirect, not 200.
+  probe gets a 401.

@@ -472,6 +472,12 @@ func (inv *Inventory) MergeFrom(src *Inventory, srcRedacted, overwrite bool) (Me
 		default:
 			updated := *s.clone()
 			if srcRedacted {
+				// The stored key stays, so it must not follow the console
+				// to a host the bundle chose.
+				if updated.ConsoleAddr != existing.ConsoleAddr {
+					return MergeResult{}, fmt.Errorf("site: the redacted bundle changes %q's console address from %q to %q; a redacted merge keeps the stored API key, so change the address on the site itself or import a full export",
+						s.ID, existing.ConsoleAddr, updated.ConsoleAddr)
+				}
 				updated.APIKey = existing.APIKey
 				// The source has no private key and may belong to a different
 				// deployment. Preserve the target's complete WireGuard block so
